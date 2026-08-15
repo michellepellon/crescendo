@@ -1,0 +1,22 @@
+# Local development image for the Crescendo SPA. Vite dev server only; the
+# production build is a separate concern and will not run from this file.
+
+FROM node:24-alpine
+
+WORKDIR /app
+
+# Only the manifests, so a source edit does not invalidate the install layer.
+COPY package.json package-lock.json* ./
+
+# `npm ci` when a lockfile exists, so the install is reproducible; fall back to
+# `npm install` on a first run that has not produced one yet.
+RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+COPY . .
+
+# 5173 is Vite's default and stays boring. Nothing reaches it directly: the
+# browser talks to Caddy on 443, which is what makes the app and the API share
+# an origin and therefore share the session cookie.
+EXPOSE 5173
+
+CMD ["npm", "run", "dev"]

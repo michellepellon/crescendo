@@ -1,0 +1,9 @@
+.git
+.gitignore
+Dockerfile.dev
+docker-compose.yml
+Caddyfile
+.dockerignore
+*.duckdb
+*.duckdb.wal
+tmp/

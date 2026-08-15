@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Crescendo</title>
+    <meta name="description" content="Clinic operations for ABA teams." />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // Applied before first paint so a dark-mode user never sees a light flash.
+      // The stored value is only ever "light", "dark" or "system".
+      (function () {
+        try {
+          var choice = localStorage.getItem('crescendo.theme')
+          if (choice === 'light' || choice === 'dark') {
+            document.documentElement.setAttribute('data-theme', choice)
+          }
+        } catch (error) {
+          // Storage can be unavailable in a locked-down browser profile. The
+          // system preference still applies, so there is nothing to recover.
+        }
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

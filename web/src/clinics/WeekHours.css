@@ -1,0 +1,169 @@
+/* ABOUTME: The week-hours small multiple: seven rows, one shared axis, bars as data.
+   ABOUTME: Deliberately sparse -- the bars and the times are the ink that carries meaning. */
+
+.week-hours {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.week-hours-caption {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* The axis is labelled directly above the bars it scales, so there is nothing
+   to cross-reference. It aligns with the track column below. */
+.week-hours-axis {
+  position: relative;
+  height: 1rem;
+  /* Matches the grid below: day name, times, then the track. */
+  margin-left: calc(9.5rem + 12.5rem + var(--space-4) * 2);
+  font-family: var(--font-data);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.week-hours-tick {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.week-hours-days {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.week-hours-day {
+  display: grid;
+  grid-template-columns: 9.5rem 12.5rem 1fr;
+  gap: var(--space-4);
+  align-items: center;
+  padding: var(--space-2) 0;
+  /* One hairline between rows, not a box around each. The rows are a series;
+     boxing them would draw six borders to separate seven things. */
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.week-hours-day:last-child {
+  border-bottom: none;
+}
+
+.week-hours-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  font-size: var(--text-base);
+}
+
+.week-hours-toggle input {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.week-hours-toggle input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.week-hours-day-name {
+  color: var(--text-secondary);
+}
+
+/* A day that is open reads as the foreground; a closed one recedes without
+   disappearing, because "closed on Sunday" is itself a fact worth seeing. */
+.week-hours-day.is-open .week-hours-day-name {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
+.week-hours-times {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.week-hours-time {
+  font-family: var(--font-data);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  /* text-muted rather than a border token: measured at 1.59:1, the border
+     tokens do not reach the 3:1 that WCAG 1.4.11 asks of a control boundary. */
+  border: 1px solid var(--text-muted);
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-2);
+  min-width: 6.5rem;
+}
+
+.week-hours-time:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.week-hours-time[aria-invalid='true'] {
+  border-width: 2px;
+  border-color: var(--status-danger);
+}
+
+.week-hours-to {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.week-hours-closed {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+/* The track carries no fill and no gridlines. An empty rail behind every bar
+   would be seven rectangles of ink stating something the bars already say. */
+.week-hours-track {
+  position: relative;
+  height: 0.75rem;
+  min-width: 4rem;
+}
+
+.week-hours-bar {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 2px;
+  min-width: 2px;
+}
+
+.week-hours-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--status-danger);
+}
+
+.week-hours-actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* Below the fold of a narrow screen the axis cannot align with anything, so the
+   bars go and the times carry the whole message. */
+@media (max-width: 40rem) {
+  .week-hours-axis,
+  .week-hours-track {
+    display: none;
+  }
+
+  .week-hours-day {
+    grid-template-columns: 1fr;
+    gap: var(--space-2);
+  }
+}

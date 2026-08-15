@@ -1,0 +1,760 @@
+#!/usr/bin/env ruby
+# ABOUTME: Generates realistic ABA clinic rows and inserts them into the real DuckDB database.
+# ABOUTME: Deterministic for a given (seed, count), so end-to-end tests can assert on the data.
+
+# frozen_string_literal: true
+
+# =============================================================================
+# bin/generate — development data for the clinics table
+#
+#   bin/generate clinics                          insert DEFAULT_COUNT clinics
+#   bin/generate clinics --count 500              insert 500
+#   bin/generate clinics --seed 7                 a different, reproducible network
+#   bin/generate clinics --truncate               empty the table first
+#   bin/generate clinics --dry-run                print a sample, write nothing
+#   bin/generate status                           row counts and integrity check
+#   bin/generate --help
+#
+# Environment:
+#   DUCKDB_PATH   file path, ':memory:', or an md: connection string
+#                 (defaults to ./db/app.duckdb, matching migrator.rb)
+#   RACK_ENV      --truncate refuses outright when this is 'production'
+#
+# -----------------------------------------------------------------------------
+# THIS IS NOT A MOCK LAYER
+#
+# Every row below is inserted with real SQL into the same table the API serves.
+# There is no fixture file, no in-memory stub and no code path in the running
+# application that knows generated rows from hand-entered ones. The generator's
+# only privilege is that it writes a lot of rows quickly.
+#
+# -----------------------------------------------------------------------------
+# WHY DETERMINISM IS A HARD REQUIREMENT
+#
+# The end-to-end tests assert against generated data: a specific clinic, at a
+# specific pagination cursor, with a specific name. That only works if a seed
+# reproduces a run byte for byte, which in turn forbids three things everywhere
+# below:
+#
+#   1. Kernel#rand, Array#sample and Array#shuffle without `random:`. All of
+#      them draw from the process-global stream, which anything else in the
+#      process can advance.
+#
+#   2. SecureRandom, including SecureRandom.uuid_v7. It is not seedable, so the
+#      v7 identifiers are constructed by hand from the seeded stream plus a
+#      synthetic clock. See uuid_v7 below.
+#
+#   3. The wall clock. Time.now would make today's run differ from tomorrow's,
+#      so the whole timeline is synthetic: records are created between
+#      TIMELINE_START and TIMELINE_END, and AS_OF stands in for "today".
+#
+# Reproducibility is per (seed, count): the synthetic timeline is divided into
+# `count` slices so that a 50-row network and a 5000-row network both span the
+# same few years. Changing --count changes the identifiers.
+# =============================================================================
+
+require 'date'
+require 'json'
+require 'set'
+require 'time'
+
+require_relative '../lib/store'
+
+module Generator
+  class Error < StandardError; end
+
+  # Fixed, not time-derived, so `bin/generate clinics` with no arguments is as
+  # reproducible as one with an explicit seed.
+  DEFAULT_SEED  = 20_260_815
+  DEFAULT_COUNT = 50
+  MAX_COUNT     = 1_000_000
+
+  # The synthetic clock. Records are created across this window, and AS_OF is
+  # the day the data set pretends to be current as of — late enough that every
+  # clinic which has opened did so in the past, early enough that a planned
+  # clinic's projected opening is still in the future.
+  TIMELINE_START = Time.utc(2022, 3, 7, 15, 0, 0)
+  TIMELINE_END   = Time.utc(2026, 1, 5, 17, 0, 0)
+  AS_OF          = Date.new(2026, 6, 30)
+  AS_OF_TIME     = Time.utc(2026, 6, 30, 23, 59, 59)
+
+  # RFC 2606 reserves .example, so no development environment can email a real
+  # domain by accident.
+  EMAIL_DOMAIN = 'crescendoaba.example'
+
+  # ---------------------------------------------------------------------------
+  # Places
+  #
+  # locality, region, ZIP, IANA zone, area code and coordinates all come from
+  # one row, so they cannot disagree with each other. Picking each field
+  # independently is how you end up with a clinic in Austin, Arizona on Pacific
+  # time — which then teaches everyone reading the app that the data is fake.
+  #
+  # ZIPs are real ones for the named city. Coordinates are the city centre; the
+  # jitter applied below stays well inside the state line.
+  # ---------------------------------------------------------------------------
+  Site = Struct.new(:locality, :region, :postal_codes, :time_zone, :area_codes, :lat, :lng, keyword_init: true)
+
+  SITES = [
+    ['Cedar Park',    'TX', %w[78613 78630],       'America/Chicago',   %w[512],     30.5052,  -97.8203],
+    ['Round Rock',    'TX', %w[78664 78665 78681], 'America/Chicago',   %w[512],     30.5083,  -97.6789],
+    ['Austin',        'TX', %w[78704 78723 78748], 'America/Chicago',   %w[512],     30.2672,  -97.7431],
+    ['Sugar Land',    'TX', %w[77478 77479],       'America/Chicago',   %w[281],     29.6197,  -95.6349],
+    ['Katy',          'TX', %w[77449 77494],       'America/Chicago',   %w[281],     29.7858,  -95.8245],
+    ['Houston',       'TX', %w[77027 77084],       'America/Chicago',   %w[713 281], 29.7604,  -95.3698],
+    ['San Antonio',   'TX', %w[78230 78249],       'America/Chicago',   %w[210],     29.4241,  -98.4936],
+    ['Plano',         'TX', %w[75024 75093],       'America/Chicago',   %w[972],     33.0198,  -96.6989],
+    ['Frisco',        'TX', %w[75034 75035],       'America/Chicago',   %w[972],     33.1507,  -96.8236],
+    ['Arlington',     'TX', %w[76015 76017],       'America/Chicago',   %w[817],     32.7357,  -97.1081],
+    ['Chandler',      'AZ', %w[85224 85226],       'America/Phoenix',   %w[480],     33.3062, -111.8413],
+    ['Gilbert',       'AZ', %w[85234 85296],       'America/Phoenix',   %w[480],     33.3528, -111.7890],
+    ['Peoria',        'AZ', %w[85345 85382],       'America/Phoenix',   %w[623],     33.5806, -112.2374],
+    ['Tucson',        'AZ', %w[85715 85719],       'America/Phoenix',   %w[520],     32.2226, -110.9747],
+    ['Orlando',       'FL', %w[32801 32819],       'America/New_York',  %w[407],     28.5383,  -81.3792],
+    ['Winter Garden', 'FL', %w[34787],             'America/New_York',  %w[407],     28.5653,  -81.5862],
+    ['Tampa',         'FL', %w[33607 33647],       'America/New_York',  %w[813],     27.9506,  -82.4572],
+    ['Jacksonville',  'FL', %w[32216 32256],       'America/New_York',  %w[904],     30.3322,  -81.6557],
+    ['Fort Myers',    'FL', %w[33907 33912],       'America/New_York',  %w[239],     26.6406,  -81.8723],
+    ['Alpharetta',    'GA', %w[30004 30022],       'America/New_York',  %w[770],     34.0754,  -84.2941],
+    ['Marietta',      'GA', %w[30062 30068],       'America/New_York',  %w[678],     33.9526,  -84.5499],
+    ['Cary',          'NC', %w[27511 27513],       'America/New_York',  %w[919],     35.7915,  -78.7811],
+    ['Charlotte',     'NC', %w[28210 28277],       'America/New_York',  %w[704],     35.2271,  -80.8431],
+    ['Aurora',        'CO', %w[80012 80016],       'America/Denver',    %w[303],     39.7294, -104.8319],
+    ['Fort Collins',  'CO', %w[80525 80528],       'America/Denver',    %w[970],     40.5853, -105.0844],
+    ['Henderson',     'NV', %w[89014 89052],       'America/Los_Angeles', %w[702],   36.0395, -114.9817],
+    ['Sandy',         'UT', %w[84070 84094],       'America/Denver',    %w[801],     40.5722, -111.8590],
+    ['Naperville',    'IL', %w[60540 60563],       'America/Chicago',   %w[630],     41.7508,  -88.1535],
+    ['Schaumburg',    'IL', %w[60173 60193],       'America/Chicago',   %w[847],     42.0334,  -88.0834],
+    ['Roseville',     'CA', %w[95661 95678],       'America/Los_Angeles', %w[916],   38.7521, -121.2880],
+    ['Chula Vista',   'CA', %w[91910 91914],       'America/Los_Angeles', %w[619],   32.6401, -117.0842],
+    ['Bellevue',      'WA', %w[98004 98007],       'America/Los_Angeles', %w[425],   47.6101, -122.2015],
+    ['Franklin',      'TN', %w[37064 37067],       'America/Chicago',   %w[615],     35.9251,  -86.8689],
+    ['Carmel',        'IN', %w[46032 46033],       'America/Indiana/Indianapolis', %w[317], 39.9784, -86.1180]
+  ].map { |l, r, z, tz, ac, lat, lng|
+    Site.new(locality: l, region: r, postal_codes: z, time_zone: tz, area_codes: ac, lat: lat, lng: lng).freeze
+  }.freeze
+
+  # Degrees of jitter around the city centre. About four miles, which keeps every
+  # site inside its own metro and nowhere near a state line.
+  COORD_JITTER = 0.06
+
+  STREETS = [
+    'Research Blvd', 'Sundance Pkwy', 'Chisholm Trail', 'Old Mill Rd', 'Commerce Way',
+    'Corporate Dr', 'Medical Center Dr', 'Cypress Creek Rd', 'North Star Blvd',
+    'Windermere Pkwy', 'Legacy Dr', 'Prairie View Dr', 'Mission Ridge Rd',
+    'Silver Lake Blvd', 'Harbor Point Dr', 'Stone Oak Pkwy', 'Brookhollow Dr',
+    'Fairway Oaks Blvd', 'Pinecrest Dr', 'Summit Ridge Rd', 'Village Center Dr',
+    'Alder Creek Ln'
+  ].freeze
+
+  SUITES = ['Suite 100', 'Suite 120', 'Suite 210', 'Suite 305', 'Building B, Suite 140',
+            'Building 2, Suite 210', 'Unit 4', 'Suite A'].freeze
+
+  # ---------------------------------------------------------------------------
+  # Naming
+  #
+  # An operator's clinic list is a mix of sites it built and practices it
+  # acquired, so a real network carries both house-brand names and names that
+  # are just the town plus what the clinic does.
+  # ---------------------------------------------------------------------------
+  BRANDS = [
+    'Crescendo ABA', 'Cadence Behavioral', 'Northstar ABA', 'Beacon Pediatric Therapy',
+    'Milestone ABA', 'Sunrise Spectrum', 'Keystone Autism Services', 'Little Steps ABA'
+  ].freeze
+
+  NAME_TEMPLATES = [
+    '%<locality>s ABA Center',
+    '%<locality>s Autism Center',
+    '%<locality>s Behavioral Health',
+    '%<locality>s Pediatric Therapy',
+    '%<locality>s Center for Autism',
+    '%<locality>s ABA Therapy',
+    '%<brand>s %<locality>s',
+    '%<brand>s of %<locality>s'
+  ].freeze
+
+  # Appended when a template and a town have already been paired. Directions
+  # first, because that is what an operator actually calls its second site in a
+  # town; numerals only once the compass runs out.
+  QUALIFIERS = %w[North South East West Central Northwest Northeast Southwest Southeast II III IV].freeze
+
+  # ---------------------------------------------------------------------------
+  # Hours
+  #
+  # An ABA clinic runs an early-intervention block in the morning and an
+  # after-school block until early evening, so the day starts before eight and
+  # ends around six. Saturdays are a partial day where they are staffed at all,
+  # and nobody runs Sunday sessions.
+  # ---------------------------------------------------------------------------
+  WEEKDAYS = %w[monday tuesday wednesday thursday friday].freeze
+
+  WEEKDAY_SCHEDULES = [
+    { opens: '07:30', closes: '18:00' },
+    { opens: '08:00', closes: '17:30' },
+    { opens: '07:00', closes: '17:00' },
+    { opens: '08:30', closes: '18:30' },
+    { opens: '07:30', closes: '17:30' }
+  ].freeze
+
+  SATURDAY_SCHEDULES = [
+    { opens: '09:00', closes: '13:00' },
+    { opens: '08:00', closes: '12:00' },
+    { opens: '09:00', closes: '15:00' }
+  ].freeze
+
+  module_function
+
+  # ---------------------------------------------------------------------------
+  # Seeded primitives
+  #
+  # Everything random goes through an explicit Random instance. `pick` exists so
+  # that no call site is ever tempted to write `array.sample`.
+  # ---------------------------------------------------------------------------
+  def pick(rng, array) = array[rng.rand(array.length)]
+
+  def chance(rng, probability) = rng.rand < probability
+
+  # Weighted choice over [[item, weight], ...]. Deterministic given rng.
+  def pick_weighted(rng, weighted)
+    total = weighted.sum { |(_, weight)| weight }
+    raise Error, 'weighted choice needs at least one positive weight' unless total.positive?
+
+    roll = rng.rand(total)
+    weighted.each do |item, weight|
+      roll -= weight
+      return item if roll.negative?
+    end
+    weighted.last.first
+  end
+
+  # ---------------------------------------------------------------------------
+  # UUIDv7
+  #
+  # SecureRandom.uuid_v7 draws from the OS entropy pool, which cannot be seeded,
+  # so it is useless here. The layout is simple enough to build directly:
+  #
+  #   bits 127..80  unix_ts_ms   48-bit big-endian milliseconds
+  #   bits  79..76  version      literal 0b0111
+  #   bits  75..64  rand_a       12 bits
+  #   bits  63..62  variant      literal 0b10 (RFC 4122)
+  #   bits  61..0   rand_b       62 bits
+  #
+  # The timestamp occupying the most significant bits is the whole point: it is
+  # what makes the hex string sort chronologically, which is what makes the
+  # primary key a valid pagination cursor without a separate sort column. The
+  # caller must therefore pass strictly increasing timestamps — the random bits
+  # are not a tie-breaker and cannot be relied on to order two ids sharing a
+  # millisecond.
+  # ---------------------------------------------------------------------------
+  def uuid_v7(rng, unix_ts_ms)
+    ms = Integer(unix_ts_ms)
+    raise Error, "timestamp #{ms} does not fit in the 48-bit UUIDv7 field" unless ms.between?(0, 0xFFFF_FFFF_FFFF)
+
+    value = (ms << 80) |
+            (0x7 << 76) |
+            (rng.rand(1 << 12) << 64) |
+            (0b10 << 62) |
+            rng.rand(1 << 62)
+
+    hex = format('%032x', value)
+    [hex[0, 8], hex[8, 4], hex[12, 4], hex[16, 4], hex[20, 12]].join('-')
+  end
+
+  # ---------------------------------------------------------------------------
+  # NPI
+  #
+  # An NPI is nine digits plus a Luhn check digit, but the Luhn is computed over
+  # "80840" + those nine digits: 80840 is the health-industry issuer prefix the
+  # number would carry if it were embossed on a card. Omitting the prefix
+  # produces a number that looks right and fails validation everywhere.
+  # ---------------------------------------------------------------------------
+  NPI_PREFIX = '80840'
+
+  def luhn_check_digit(payload)
+    sum = 0
+    payload.reverse.each_char.with_index do |char, index|
+      digit = char.to_i
+      # The rightmost payload digit sits where the check digit's neighbour would
+      # double, so doubling starts at index 0 of the reversed payload.
+      digit *= 2 if index.even?
+      digit -= 9 if digit > 9
+      sum += digit
+    end
+    (10 - (sum % 10)) % 10
+  end
+
+  # NPPES issues from a single pool that currently begins at 1 and has run into
+  # 2, for individuals and organisations alike, so the leading digit is not a
+  # type flag and both values are plausible for a clinic.
+  def npi(rng)
+    body = "#{pick(rng, %w[1 2])}#{format('%08d', rng.rand(100_000_000))}"
+    "#{body}#{luhn_check_digit("#{NPI_PREFIX}#{body}")}"
+  end
+
+  # ---------------------------------------------------------------------------
+  # Status selection
+  #
+  # The four codes the migration seeds are deliberately not written down here.
+  # A status is placed by what its row in clinic_statuses says it means, so a
+  # 'pending_licensure' inserted next year is generated correctly on the next
+  # run with no change to this file.
+  # ---------------------------------------------------------------------------
+  def status_weight(status)
+    return 70 if status[:is_operational]     # the network is mostly working
+    return 7  if status[:requires_close_date] # terminal states are rare
+    return 8  if status[:requires_open_date]  # it opened once and stopped
+
+    15                                        # never opened: planned, pending
+  end
+
+  def load_statuses
+    statuses = Store.list_clinic_statuses
+    raise Error, "clinic_statuses is empty in #{db_path}; run `ruby migrator.rb up` first" if statuses.empty?
+
+    statuses
+  end
+
+  # ---------------------------------------------------------------------------
+  # Row construction
+  # ---------------------------------------------------------------------------
+
+  # Returns an array of attribute hashes keyed by Store::CLINIC_COLUMNS, ready
+  # for Store.insert_clinic. Pure: no database, no clock, no global state.
+  def build(count: DEFAULT_COUNT, seed: DEFAULT_SEED, statuses:)
+    count = Integer(count)
+    raise Error, "count must be between 1 and #{MAX_COUNT}, got #{count}" unless count.between?(1, MAX_COUNT)
+    raise Error, 'clinic_statuses had no rows to generate against' if statuses.nil? || statuses.empty?
+
+    rng = Random.new(Integer(seed))
+    weighted = statuses.map { |s| [s, status_weight(s)] }
+
+    # One slice of the synthetic timeline per clinic, so ids stay strictly
+    # increasing however many rows are asked for.
+    span_ms = ((TIMELINE_END - TIMELINE_START) * 1000).to_i
+    step_ms = [span_ms / count, 1].max
+    start_ms = (TIMELINE_START.to_f * 1000).to_i
+
+    used = { names: Set.new, npis: Set.new, emails: Set.new }
+    cost_centers = Hash.new(0)
+
+    (0...count).map do |index|
+      created_ms = start_ms + (index * step_ms) + rng.rand(step_ms)
+      build_one(rng, index, created_ms, pick_weighted(rng, weighted), used, cost_centers)
+    end
+  end
+
+  def build_one(rng, index, created_ms, status, used, cost_centers)
+    site = SITES[index % SITES.length]
+    created_at = Time.at(Rational(created_ms, 1000)).utc
+
+    name = unique_name(rng, site, used[:names])
+    opened_on, closed_on = dates_for(rng, status, created_at.to_date)
+    version = pick_weighted(rng, [[1, 80], [2, 12], [3, 5], [4, 3]])
+
+    attrs = {
+      id: uuid_v7(rng, created_ms),
+      name: name,
+      status: status[:code],
+      npi: chance(rng, 0.78) ? unique_npi(rng, used[:npis]) : nil,
+      cost_center: cost_center(rng, site, cost_centers),
+      capacity: 18 + (rng.rand(40) * 2),
+      time_zone: site.time_zone,
+      addr_line1: "#{100 + rng.rand(9800)} #{pick(rng, STREETS)}",
+      addr_line2: chance(rng, 0.35) ? pick(rng, SUITES) : nil,
+      addr_locality: site.locality,
+      addr_region: site.region,
+      addr_postal_code: pick(rng, site.postal_codes),
+      addr_country: 'US',
+      latitude: nil,
+      longitude: nil,
+      phone: phone(rng, site),
+      fax: chance(rng, 0.4) ? phone(rng, site) : nil,
+      email: chance(rng, 0.85) ? unique_email(name, used[:emails]) : nil,
+      hours: hours_for(rng, status),
+      opened_on: opened_on,
+      closed_on: closed_on,
+      created_at: created_at,
+      updated_at: created_at,
+      version: version
+    }
+
+    # Drawn unconditionally so that the random stream advances identically for
+    # every clinic, then discarded as a pair — a clinic with a latitude and no
+    # longitude renders in the Gulf of Guinea, which the schema forbids.
+    lat = (site.lat + (rng.rand * 2 * COORD_JITTER) - COORD_JITTER).round(6)
+    lng = (site.lng + (rng.rand * 2 * COORD_JITTER) - COORD_JITTER).round(6)
+    if chance(rng, 0.95)
+      attrs[:latitude]  = lat
+      attrs[:longitude] = lng
+    end
+
+    # A version above 1 means the row was edited after it was created, so its
+    # updated_at has to have moved with it -- but not past the day the data set
+    # claims to be current as of.
+    if version > 1
+      edited = created_at + ((version - 1) * rng.rand(1..90) * 86_400) + rng.rand(86_400)
+      attrs[:updated_at] = [edited, AS_OF_TIME].min
+    end
+
+    missing = Store::CLINIC_COLUMNS - attrs.keys
+    raise Error, "generated row is missing #{missing.join(', ')}" unless missing.empty?
+
+    attrs
+  end
+
+  def unique_name(rng, site, used)
+    base = format(pick(rng, NAME_TEMPLATES), locality: site.locality, brand: pick(rng, BRANDS))
+    return base if used.add?(base)
+
+    QUALIFIERS.each do |qualifier|
+      candidate = "#{base} (#{qualifier})"
+      return candidate if used.add?(candidate)
+    end
+
+    # More sites in one town than the compass has directions. Rare, but it must
+    # not loop forever or emit a duplicate.
+    suffix = 2
+    suffix += 1 until used.add?("#{base} (Site #{suffix})")
+    "#{base} (Site #{suffix})"
+  end
+
+  def unique_npi(rng, used)
+    candidate = npi(rng)
+    candidate = npi(rng) until used.add?(candidate)
+    candidate
+  end
+
+  def unique_email(name, used)
+    slug = name.downcase.gsub(/[^a-z0-9]+/, '-').gsub(/\A-|-\z/, '')[0, 48]
+    candidate = "#{slug}@#{EMAIL_DOMAIN}"
+    suffix = 2
+    until used.add?(candidate)
+      candidate = "#{slug}-#{suffix}@#{EMAIL_DOMAIN}"
+      suffix += 1
+    end
+    candidate
+  end
+
+  # Finance numbers clinics within a region, so the prefix is the state and the
+  # sequence restarts per state.
+  def cost_center(rng, site, counters)
+    return nil unless chance(rng, 0.9)
+
+    counters[site.region] += 1
+    format('%<region>s-%<n>03d', region: site.region, n: counters[site.region])
+  end
+
+  # 555-0100 through 555-0199 is reserved for fictional use, so a development
+  # database can be as realistic as it likes without any of these numbers
+  # reaching a real person.
+  def phone(rng, site)
+    "+1#{pick(rng, site.area_codes)}55501#{format('%02d', rng.rand(100))}"
+  end
+
+  # ---------------------------------------------------------------------------
+  # Dates
+  #
+  # requires_open_date and requires_close_date come from clinic_statuses, and
+  # v_clinic_integrity is the check that they were honoured. Everything here is
+  # relative to AS_OF rather than today, because the wall clock is not seedable.
+  # ---------------------------------------------------------------------------
+  def dates_for(rng, status, created_on)
+    unless status[:requires_open_date]
+      # Never opened. Two thirds of these have no date at all; the rest carry a
+      # projected opening, which is necessarily in the future.
+      projected = chance(rng, 0.35) ? AS_OF + rng.rand(20..300) : nil
+      return [projected, nil]
+    end
+
+    # Most clinics were serving clients well before this record existed — the
+    # network onboarded a running practice — and a few were entered while the
+    # site was still being built, which is why the offset reaches both ways.
+    opened_on = created_on + rng.rand(-1200..60)
+    opened_on = AS_OF if opened_on > AS_OF
+
+    return [opened_on, nil] unless status[:requires_close_date]
+
+    # A closure is recorded on or after the day the record was created, and
+    # never before the clinic opened.
+    earliest = [opened_on, created_on].max
+    [opened_on, earliest + rng.rand(0..(AS_OF - earliest).to_i)]
+  end
+
+  # ---------------------------------------------------------------------------
+  # Hours
+  #
+  # A clinic publishes a schedule when it holds capacity in the network plan —
+  # which is exactly counts_toward_capacity. A site that has never opened, or
+  # that closed for good, has nothing to publish.
+  #
+  # Shape: [{"day": "monday", "opens": "07:30", "closes": "18:00"}, ...], local
+  # wall clock, days in week order, absent days meaning closed.
+  # ---------------------------------------------------------------------------
+  def hours_for(rng, status)
+    return '[]' unless status[:counts_toward_capacity]
+
+    weekday = pick(rng, WEEKDAY_SCHEDULES)
+    early_friday = chance(rng, 0.2)
+    saturday = chance(rng, 0.35) ? pick(rng, SATURDAY_SCHEDULES) : nil
+
+    entries = WEEKDAYS.map do |day|
+      closes = day == 'friday' && early_friday ? '15:00' : weekday[:closes]
+      { 'day' => day, 'opens' => weekday[:opens], 'closes' => closes }
+    end
+    entries << { 'day' => 'saturday', 'opens' => saturday[:opens], 'closes' => saturday[:closes] } if saturday
+
+    JSON.generate(entries)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Database
+  # ---------------------------------------------------------------------------
+
+  # migrator.rb resolves the same default, and Store reads DUCKDB_PATH with no
+  # fallback, so this is where the two are reconciled.
+  def db_path
+    ENV['DUCKDB_PATH'] ||= File.expand_path('../db/app.duckdb', __dir__)
+  end
+
+  def ensure_schema!
+    Store.with do |con|
+      present = con.query(
+        "SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('clinics', 'clinic_statuses')"
+      ).to_a.first.first
+      return true if present == 2
+
+      raise Error, "no clinics table in #{db_path}; run `ruby migrator.rb up` first"
+    end
+  rescue DuckDB::Error => e
+    raise Error, "cannot read #{db_path}: #{e.message}"
+  end
+
+  # ---------------------------------------------------------------------------
+  # Commands
+  # ---------------------------------------------------------------------------
+  def clinics(count: DEFAULT_COUNT, seed: DEFAULT_SEED, truncate: false, dry_run: false)
+    db_path
+    ensure_schema!
+    rows = build(count: count, seed: seed, statuses: load_statuses)
+
+    if dry_run
+      report_dry_run(rows, seed, truncate)
+      return rows
+    end
+
+    truncate_clinics! if truncate
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+    # One row per statement, through the same Store.insert_clinic the API uses,
+    # so there is a single insert path and a constraint this generator violates
+    # fails here exactly as it would in a request. Batching the whole run into
+    # one held transaction measures about twice as fast (5000 rows: 3.2s against
+    # 6.5s), which is not enough to justify a second way of writing a clinic at
+    # the sizes a development database is seeded with.
+    rows.each { |attrs| Store.insert_clinic(attrs) }
+    elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+    report_insert(rows, seed, elapsed)
+    rows
+  end
+
+  def truncate_clinics!
+    refuse_truncate_unless_development!
+    existing = Store.count_clinics
+    Store.with { |con| con.query('DELETE FROM clinics') }
+    puts "truncated clinics: deleted #{existing} #{existing == 1 ? 'row' : 'rows'} from #{db_path}"
+    existing
+  end
+
+  # A generator has no business anywhere near production data, and --truncate is
+  # the one flag here that destroys something. Refuse rather than prompt: this
+  # runs in scripts and CI, where a prompt is answered by whatever is on stdin.
+  def refuse_truncate_unless_development!
+    env = ENV.fetch('RACK_ENV', 'development')
+    raise Error, '--truncate refuses to run with RACK_ENV=production' if env == 'production'
+
+    unless %w[development test].include?(env)
+      raise Error, "--truncate refuses to run with RACK_ENV=#{env}; set RACK_ENV=development if this is a scratch database"
+    end
+
+    return true unless db_path.start_with?('md:')
+
+    raise Error, "--truncate refuses to empty the MotherDuck database #{db_path}"
+  end
+
+  def status
+    db_path
+    ensure_schema!
+
+    counts = Store.with do |con|
+      con.query(<<~SQL).to_a
+        SELECT s.code, s.label, s.display_order, count(c.id) AS n
+        FROM clinic_statuses s
+        LEFT JOIN clinics c ON c.status = s.code
+        GROUP BY s.code, s.label, s.display_order
+        ORDER BY s.display_order
+      SQL
+    end
+    total = Store.count_clinics
+    violations = Store.integrity_violations
+
+    puts "database: #{db_path}"
+    puts
+    counts.each { |code, label, _order, n| puts format('  %-22s %-22s %6d', code, label, n) }
+    puts format('  %-45s %6d', 'total', total)
+
+    # Rows the view flags are rows whose status/date rules were broken after the
+    # database stopped enforcing them; anything but zero means the generator or
+    # a hand-written UPDATE produced data the API will misreport.
+    puts
+    puts "integrity violations: #{violations}#{violations.zero? ? '' : '  <- inspect v_clinic_integrity'}"
+
+    # Orphaned statuses cannot exist while the foreign key does, but a rebuild
+    # that dropped it would show up here rather than silently.
+    unmatched = total - counts.sum { |row| row[3] }
+    puts "clinics with an unknown status: #{unmatched}" unless unmatched.zero?
+
+    violations
+  end
+
+  # ---------------------------------------------------------------------------
+  # Output
+  #
+  # A summary, not a transcript. Anyone who wants the rows can query them.
+  # ---------------------------------------------------------------------------
+  def breakdown(rows)
+    rows.group_by { |r| r[:status] }.transform_values(&:length).sort_by { |_, n| -n }
+  end
+
+  def report_insert(rows, seed, elapsed)
+    violations = Store.integrity_violations
+    puts format('inserted %d clinics in %.2fs (seed %d)', rows.length, elapsed, seed)
+    puts "database: #{db_path}"
+    puts
+    breakdown(rows).each { |code, n| puts format('  %-22s %6d', code, n) }
+    puts
+    puts "integrity violations: #{violations}#{violations.zero? ? '' : '  <- inspect v_clinic_integrity'}"
+    puts 'run `bin/generate status` for the full table'
+  end
+
+  SAMPLE_SIZE = 5
+
+  def report_dry_run(rows, seed, truncate)
+    puts format('dry run: would insert %d clinics (seed %d)', rows.length, seed)
+    puts "database: #{db_path} (unchanged)"
+    puts "would first delete #{Store.count_clinics} existing rows" if truncate
+    puts
+    rows.first(SAMPLE_SIZE).each do |r|
+      puts format('  %s  %-38s %-19s %s, %s %s  %s',
+                  r[:id], r[:name][0, 38], r[:status],
+                  r[:addr_locality], r[:addr_region], r[:addr_postal_code], r[:phone])
+    end
+    puts "  ... #{rows.length - SAMPLE_SIZE} more" if rows.length > SAMPLE_SIZE
+    puts
+    breakdown(rows).each { |code, n| puts format('  %-22s %6d', code, n) }
+    puts
+    puts 'nothing was written'
+  end
+
+  # ---------------------------------------------------------------------------
+  # CLI
+  # ---------------------------------------------------------------------------
+  USAGE = <<~TEXT
+    usage: bin/generate <command> [options]
+
+    Commands:
+      clinics                 generate clinics and insert them
+      status                  row counts by status, plus the integrity check
+
+    Options for `clinics`:
+      --count N               how many to insert (default #{DEFAULT_COUNT}, max #{MAX_COUNT})
+      --seed S                reproducible run identifier (default #{DEFAULT_SEED})
+      --truncate              empty the clinics table first; refuses outside
+                              RACK_ENV=development or test
+      --dry-run               print a sample and the summary, write nothing
+
+      -h, --help              this message
+
+    Environment:
+      DUCKDB_PATH             database to write to (default ./db/app.duckdb)
+      RACK_ENV                --truncate refuses when this is not development or test
+
+    The same --seed and --count always produce the same rows, so a test may
+    assert against a specific clinic. Changing either changes every identifier.
+  TEXT
+
+  def parse_options(argv)
+    options = { command: nil, count: DEFAULT_COUNT, seed: DEFAULT_SEED, truncate: false, dry_run: false, help: false }
+    args = argv.dup
+
+    until args.empty?
+      arg = args.shift
+      case arg
+      when '-h', '--help' then options[:help] = true
+      when '--truncate'   then options[:truncate] = true
+      when '--dry-run'    then options[:dry_run] = true
+      when '--count'      then options[:count] = positive_integer('count', args.shift)
+      when '--seed'       then options[:seed] = integer('seed', args.shift)
+      when /\A--count=/   then options[:count] = positive_integer('count', arg.split('=', 2).last)
+      when /\A--seed=/    then options[:seed] = integer('seed', arg.split('=', 2).last)
+      when /\A-/          then raise Error, "unknown option: #{arg}"
+      else
+        raise Error, "unexpected argument: #{arg}" if options[:command]
+
+        options[:command] = arg
+      end
+    end
+
+    options
+  end
+
+  def integer(flag, value)
+    raise Error, "--#{flag} needs a value" if value.nil?
+
+    Integer(value)
+  rescue ArgumentError, TypeError
+    raise Error, "--#{flag} must be an integer, got #{value.inspect}"
+  end
+
+  def positive_integer(flag, value)
+    parsed = integer(flag, value)
+    raise Error, "--#{flag} must be at least 1, got #{parsed}" unless parsed.positive?
+
+    parsed
+  end
+
+  def main(argv)
+    options = parse_options(argv)
+
+    if options[:help] || options[:command].nil?
+      puts USAGE
+      return 0
+    end
+
+    case options[:command]
+    when 'clinics'
+      clinics(count: options[:count], seed: options[:seed],
+              truncate: options[:truncate], dry_run: options[:dry_run])
+    when 'status'
+      status
+    else
+      raise Error, "unknown command: #{options[:command]}"
+    end
+
+    0
+  end
+end
+
+# -----------------------------------------------------------------------------
+if $PROGRAM_NAME == __FILE__
+  begin
+    exit Generator.main(ARGV)
+  rescue Generator::Error => e
+    warn "error: #{e.message}"
+    warn 'run `bin/generate --help` for usage'
+    exit 1
+  rescue DuckDB::Error => e
+    warn "database error: #{e.message}"
+    exit 1
+  end
+end

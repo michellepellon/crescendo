@@ -1,0 +1,8 @@
+# Installed by npm from package-lock.json, which is committed.
+node_modules/
+
+# Build output, produced by `npm run build`.
+dist/
+
+# Vite's dependency pre-bundle cache.
+.vite/

@@ -1,0 +1,83 @@
+/* ABOUTME: Inline message block, one rule per tone, both themes.
+   ABOUTME: Body text stays --text-primary so a tinted ground never costs legibility. */
+
+.callout {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid;
+  /* A thicker leading edge, so the tone is a shape difference at a glance as
+     well as a hue difference. */
+  border-left-width: 4px;
+  border-radius: var(--radius-container);
+  /* --text-primary on every subtle ground measures 11.8:1 or better in both
+     themes, so the message itself never pays for the tint. */
+  color: var(--text-primary);
+}
+
+.callout-glyph {
+  flex: none;
+  margin-top: 0.15em;
+}
+
+.callout-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.callout-title {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+}
+
+.callout-text {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.callout-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.callout-info {
+  background: var(--accent-subtle);
+  border-color: var(--accent-border);
+}
+
+.callout-info .callout-glyph {
+  color: var(--accent);
+}
+
+.callout-success {
+  background: var(--status-ok-subtle);
+  border-color: var(--status-ok);
+}
+
+.callout-success .callout-glyph {
+  color: var(--status-ok);
+}
+
+.callout-warning {
+  background: var(--status-warn-subtle);
+  border-color: var(--status-warn);
+}
+
+.callout-warning .callout-glyph {
+  color: var(--status-warn);
+}
+
+.callout-danger {
+  background: var(--status-danger-subtle);
+  border-color: var(--status-danger);
+}
+
+.callout-danger .callout-glyph {
+  color: var(--status-danger);
+}

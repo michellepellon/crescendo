@@ -1,0 +1,37 @@
+/* ABOUTME: Header and page frame for the new-clinic screen.
+   ABOUTME: The form itself carries its own layout from ClinicForm.css. */
+
+.clinic-new,
+.clinic-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.clinic-new-header,
+.clinic-edit-header {
+  max-width: 52rem;
+}
+
+.clinic-new-title,
+.clinic-edit-title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+/* 7.18:1 light, 9.36:1 dark on the page surface. */
+.clinic-new-subtitle,
+.clinic-edit-subtitle {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.clinic-new-skeleton,
+.clinic-edit-skeleton {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 52rem;
+}

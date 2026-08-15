@@ -1,0 +1,101 @@
+/* ABOUTME: Shared form field layout, plus the input and select surfaces themselves.
+   ABOUTME: Control borders use --text-muted because the softer border tokens miss 3:1. */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+/* --text-primary on --surface-raised: 16.4:1 light, 13.9:1 dark. */
+.field-label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  line-height: var(--leading-tight);
+}
+
+/* --text-secondary rather than --text-muted: muted measures 4.39:1 on
+   --surface-raised in light mode, which misses AA for text this size.
+   --text-secondary measures 7.51:1 light and 8.49:1 dark. */
+.field-required,
+.field-optional,
+.field-helper {
+  font-weight: var(--weight-normal);
+  color: var(--text-secondary);
+}
+
+.field-helper {
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+  margin-bottom: var(--space-1);
+}
+
+/* --status-danger on --surface-raised: 7.74:1 light, 6.69:1 dark. Paired with
+   an icon, so the message is not carried by colour alone. */
+.field-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--status-danger);
+}
+
+.field-error svg {
+  flex: none;
+  margin-top: 0.15em;
+}
+
+.field-input,
+.field-textarea {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  border: 1px solid var(--text-muted);
+  border-radius: var(--radius-control);
+  font-size: var(--text-base);
+  transition:
+    border-color var(--duration-fast) var(--ease),
+    background-color var(--duration-fast) var(--ease);
+}
+
+.field-textarea {
+  min-height: 5rem;
+  resize: vertical;
+}
+
+/* Identifiers, numbers and times line up and stay unambiguous in the mono face. */
+.field-input-data {
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+}
+
+.field-input:hover:not(:disabled),
+.field-textarea:hover:not(:disabled) {
+  border-color: var(--text-secondary);
+}
+
+.field-input[aria-invalid='true'],
+.field-textarea[aria-invalid='true'] {
+  border-color: var(--status-danger);
+  /* Two-pixel edge so the invalid state is a weight change as well as a hue
+     change, for anyone who cannot separate the two. */
+  border-width: 2px;
+  padding: calc(var(--space-2) - 1px) calc(var(--space-3) - 1px);
+}
+
+.field-input:disabled,
+.field-textarea:disabled {
+  background: var(--surface-sunken);
+  cursor: not-allowed;
+}
+
+.field-row {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+}

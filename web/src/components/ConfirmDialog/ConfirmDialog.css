@@ -1,0 +1,52 @@
+/* ABOUTME: Modal overlay and panel.
+   ABOUTME: Fades and translates on transform and opacity only, at the token durations. */
+
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  /* Tinted from the sunken surface rather than a black wash, so the dim reads
+     as the same room with the lights down. */
+  background: var(--surface-sunken);
+  opacity: 0.75;
+}
+
+.dialog-content {
+  position: fixed;
+  z-index: var(--z-overlay);
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(30rem, calc(100vw - var(--space-6)));
+  max-height: calc(100vh - var(--space-6));
+  overflow-y: auto;
+  padding: var(--space-5);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-container);
+  box-shadow: var(--shadow-overlay);
+}
+
+.dialog-title {
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+}
+
+.dialog-description {
+  margin-top: var(--space-2);
+  font-size: var(--text-base);
+  color: var(--text-secondary);
+}
+
+.dialog-error {
+  margin-top: var(--space-4);
+}
+
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}

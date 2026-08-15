@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# ABOUTME: Runs the test suites against real dependencies inside the dev stack.
+# ABOUTME: Unit and integration run in the api container; e2e drives the TLS endpoint.
+
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+SUITE="${1:-all}"
+FILTER="${2:-}"
+
+usage() {
+	cat <<'EOF'
+Usage: bin/test [unit|integration|characterization|e2e|all] [FILTER]
+
+  unit              pure logic -- no database, no Redis, no HTTP
+  integration       the real Roda app over rack-test, real DuckDB, real Redis
+  characterization  temporary: pins current HTTP edge behavior, warts included
+  e2e               the running stack over HTTPS at https://api.crescendoaba.com
+  all               all four, in that order (default)
+
+FILTER is passed to minitest as -n, e.g.
+
+  bin/test unit /merge_patch/
+  bin/test integration test_put_requires_if_match
+
+Unit and integration run inside the api container, which is where Ruby and
+libduckdb live -- there is no host Ruby. Redis is started automatically as a
+dependency, because nothing here is faked: a suite that cannot reach Redis
+skips its idempotency tests loudly rather than passing without them.
+
+e2e additionally needs the hosts entry and the trusted CA:
+  bin/setup-local-domain --check
+EOF
+}
+
+step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# Minitest takes -n for filtering; passing it through keeps the whole CLI to one
+# concept rather than a flag per suite.
+minitest_args() {
+	[ -n "$FILTER" ] && printf -- '-n %s' "$FILTER" || true
+}
+
+run_in_container() {
+	local glob="$1"
+	# `run --rm` starts depends_on services by default, so Redis is up for the
+	# integration suite without a separate `up` step.
+	#
+	# DUCKDB_PATH is redirected to a scratch file inside the container: the
+	# entrypoint migrates whatever it points at, and pointing it at the
+	# development database would collide with the lock the running API holds.
+	# Seeding is off for the same reason it is pointless here -- the tests build
+	# the rows they need.
+	docker compose run --rm \
+		-e DUCKDB_PATH=/tmp/crescendo-test.duckdb \
+		-e SEED_ON_BOOT=false \
+		-e RACK_ENV=test \
+		api \
+		sh -c "for f in ${glob}; do echo \"-- \$f\"; bundle exec ruby \"\$f\" $(minitest_args) || exit 1; done"
+}
+
+run_unit() {
+	step 'unit'
+	run_in_container 'test/unit/*_test.rb'
+}
+
+run_integration() {
+	step 'integration'
+	run_in_container 'test/integration/*_test.rb'
+}
+
+# Scaffolding, not a target. These record current behavior -- including behavior
+# that is wrong -- so that a refactor which changes it fails visibly. Each one
+# carries a marker naming the phase that will change it, and the file is deleted
+# once every marker is resolved.
+run_characterization() {
+	step 'characterization'
+	run_in_container 'test/characterization/*_test.rb'
+}
+
+run_e2e() {
+	step 'e2e'
+	docker compose up -d >/dev/null
+
+	# Wait on the API directly rather than through Caddy: the hosts entry and
+	# the CA may not be installed yet, and the e2e script itself falls back to
+	# verifying against Caddy's CA when they are not. Gating the whole suite on
+	# a sudo step nobody has run yet would just mean e2e never runs.
+	local waited=0
+	until curl -fsS "http://localhost:1812/health/ready" >/dev/null 2>&1; do
+		waited=$((waited + 1))
+		[ "$waited" -gt 60 ] && die "the stack did not become ready within 60s -- check \`docker compose logs\`"
+		sleep 1
+	done
+
+	bin/setup-local-domain --check >/dev/null 2>&1 \
+		|| printf '   \033[33mnote\033[0m bin/setup-local-domain has not been run; e2e will verify\n         against Caddy'"'"'s CA rather than the system trust store\n'
+
+	for f in test/e2e/*_test.sh; do
+		[ -e "$f" ] || die 'no e2e tests found in test/e2e/'
+		echo "-- $f"
+		bash "$f"
+	done
+}
+
+case "$SUITE" in
+	unit)             run_unit ;;
+	integration)      run_integration ;;
+	characterization) run_characterization ;;
+	e2e)              run_e2e ;;
+	all)              run_unit; run_integration; run_characterization; run_e2e ;;
+	--help|-h)        usage ;;
+	*)                usage; die "unknown suite: $SUITE" ;;
+esac
+
+printf '\n\033[32mall requested suites passed\033[0m\n'

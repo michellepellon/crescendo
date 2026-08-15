@@ -1,0 +1,190 @@
+/* ABOUTME: The clinics table and its toolbar.
+   ABOUTME: Dense by intent: this is the screen coordinators keep open all day. */
+
+.clinics {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.clinics-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.clinics-title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+/* 7.18:1 light, 9.36:1 dark on the page surface. */
+.clinics-subtitle {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.clinics-toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.clinics-filter {
+  width: min(18rem, 100%);
+}
+
+.clinics-notice {
+  margin: 0;
+}
+
+.clinics-panel {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-container);
+  overflow: hidden;
+}
+
+/* The table can outgrow a narrow window; it scrolls in its own box rather than
+   pushing the page sideways. */
+.clinics-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+
+.clinics-th {
+  padding: 0;
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--border-default);
+  text-align: left;
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.clinics-th-numeric {
+  text-align: right;
+}
+
+.clinics-th:last-child {
+  padding: var(--space-2) var(--space-4);
+  color: var(--text-primary);
+}
+
+.clinics-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 2.25rem;
+  padding: var(--space-2) var(--space-4);
+  background: transparent;
+  border: 0;
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.clinics-th-numeric .clinics-sort {
+  justify-content: flex-end;
+}
+
+.clinics-sort:hover {
+  background: var(--surface-hover);
+}
+
+/* Reserves the arrow's width so the heading does not shift when sorting moves. */
+.clinics-sort-space {
+  display: inline-block;
+  width: 12px;
+}
+
+.clinics-cell {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  vertical-align: middle;
+  text-align: left;
+  font-weight: var(--weight-normal);
+}
+
+.clinics-table tbody tr:last-child .clinics-cell {
+  border-bottom: 0;
+}
+
+.clinics-table tbody tr:hover .clinics-cell {
+  background: var(--surface-hover);
+}
+
+.clinics-cell-name {
+  font-weight: var(--weight-medium);
+}
+
+.clinics-cell-numeric {
+  text-align: right;
+}
+
+.clinics-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.clinics-link:hover {
+  color: var(--accent-hover);
+}
+
+.clinics-cost-center {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  font-weight: var(--weight-normal);
+}
+
+.clinics-skeleton {
+  padding: var(--space-2) 0;
+}
+
+.clinics-skeleton-row {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1.5fr 0.6fr 1fr;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.clinics-skeleton-row:last-child {
+  border-bottom: 0;
+}
+
+.clinics-more {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.clinics-more-note {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+@media (max-width: 60rem) {
+  .clinics-panel {
+    overflow-x: auto;
+  }
+
+  .clinics-table {
+    min-width: 44rem;
+  }
+}

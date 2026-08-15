@@ -1,0 +1,61 @@
+# Local development image for the Crescendo API -- Ruby, libduckdb, Roda on Puma.
+# Source is bind-mounted at run time, so a rebuild is only needed when the Gemfile changes.
+
+FROM ruby:4.0.5-slim
+
+# Track the duckdb gem's version (1.5.5.0 -> DuckDB 1.5.5); the C extension
+# links against this exact engine release.
+ARG DUCKDB_VERSION=1.5.5
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+# libduckdb ships as a release artifact rather than a Debian package, and the
+# gem is a C extension over it -- so the header and shared object have to be on
+# the default search paths before `bundle install` compiles anything.
+RUN arch="$(dpkg --print-architecture)" \
+ && curl -fsSL -o /tmp/libduckdb.zip \
+      "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/libduckdb-linux-${arch}.zip" \
+ && unzip -q /tmp/libduckdb.zip -d /tmp/libduckdb \
+ && mv /tmp/libduckdb/duckdb.h /tmp/libduckdb/duckdb.hpp /usr/local/include/ \
+ && mv /tmp/libduckdb/libduckdb.so /usr/local/lib/ \
+ && ldconfig /usr/local/lib \
+ && rm -rf /tmp/libduckdb /tmp/libduckdb.zip
+
+WORKDIR /app
+
+COPY Gemfile Gemfile.lock ./
+RUN bundle install
+
+COPY . .
+
+# Outside /app, so the bind-mounted source cannot shadow it.
+COPY docker-entrypoint.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+# 1812: the Overture, for the loudest crescendo on record.
+ENV PORT=1812 \
+    RACK_ENV=development
+
+ENV DUCKDB_PATH=/data/crescendo.duckdb
+
+# migrator.rb defaults to db/migrate; this repo uses db/migrations.
+ENV MIGRATE_DIR=/app/db/migrations
+
+# Absolute URLs in Location and Link headers are built from this, not from
+# request headers, so a proxy cannot talk the API into emitting a URL for a
+# host it does not serve. docker-compose.yml overrides it with the TLS name.
+ENV API_BASE_URL=http://localhost:1812
+
+ENV REDIS_URL=redis://redis:6379/0
+
+# The database file outlives the container; bind-mount or name this volume.
+VOLUME /data
+
+EXPOSE 1812
+
+ENTRYPOINT ["docker-entrypoint.sh"]
+
+# Shell form so ${PORT} expands; `exec` so Puma still gets SIGTERM directly.
+CMD exec bundle exec puma --bind "tcp://0.0.0.0:${PORT}"

@@ -1,0 +1,179 @@
+/* ABOUTME: The clinic record layout: a header, a grid of panels and a metadata line.
+   ABOUTME: Values sit in the mono face wherever a digit being misread would matter. */
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.detail-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: flex-start;
+  font-size: var(--text-sm);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.detail-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.detail-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.detail-heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.detail-title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+.detail-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* 7.18:1 light, 9.36:1 dark on the page surface. */
+.detail-status-note {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.detail-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: var(--space-4);
+}
+
+.detail-panel {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-container);
+  padding: var(--space-4);
+}
+
+.detail-panel-wide {
+  grid-column: 1 / -1;
+}
+
+.detail-panel-title {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.detail-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+}
+
+.detail-row {
+  display: grid;
+  grid-template-columns: 9rem 1fr;
+  gap: var(--space-3);
+  align-items: baseline;
+}
+
+.detail-row-label {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.detail-row-value {
+  margin: 0;
+  font-size: var(--text-base);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.detail-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.detail-link:hover {
+  color: var(--accent-hover);
+}
+
+.detail-address {
+  display: flex;
+  flex-direction: column;
+  font-style: normal;
+  font-size: var(--text-base);
+  color: var(--text-primary);
+  line-height: var(--leading-normal);
+}
+
+.detail-coords {
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.detail-id {
+  font-size: var(--text-sm);
+}
+
+.detail-empty {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.detail-hours {
+  border-collapse: collapse;
+  font-size: var(--text-base);
+}
+
+.detail-hours th {
+  padding: var(--space-1) var(--space-5) var(--space-1) 0;
+  text-align: left;
+  font-weight: var(--weight-normal);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.detail-hours td {
+  padding: var(--space-1) 0;
+  color: var(--text-primary);
+}
+
+.detail-meta {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.detail-skeleton {
+  display: grid;
+  gap: var(--space-4);
+}

@@ -1,0 +1,43 @@
+/* ABOUTME: The status pill, one rule per tone, both themes.
+   ABOUTME: Ratios below are the semantic colour against its own subtle background. */
+
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px var(--space-2);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+  white-space: nowrap;
+}
+
+.status-pill svg {
+  flex: none;
+}
+
+/* 5.46:1 light, 7.22:1 dark */
+.status-pill-ok {
+  background: var(--status-ok-subtle);
+  color: var(--status-ok);
+}
+
+/* 5.48:1 light, 7.84:1 dark */
+.status-pill-warn {
+  background: var(--status-warn-subtle);
+  color: var(--status-warn);
+}
+
+/* 6.45:1 light, 6.77:1 dark */
+.status-pill-danger {
+  background: var(--status-danger-subtle);
+  color: var(--status-danger);
+}
+
+/* 6.43:1 light, 6.28:1 dark */
+.status-pill-neutral {
+  background: var(--status-neutral-subtle);
+  color: var(--status-neutral);
+}

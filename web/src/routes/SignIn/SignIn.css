@@ -1,0 +1,88 @@
+/* ABOUTME: The sign-in page: one centred card on the page surface.
+   ABOUTME: Deliberately plain; this screen has one job and no navigation to offer. */
+
+.signin {
+  position: relative;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-5);
+  background: var(--surface-page);
+}
+
+.signin-corner {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+}
+
+.signin-card {
+  width: 100%;
+  max-width: 24rem;
+  padding: var(--space-6);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-container);
+  box-shadow: var(--shadow-raised);
+}
+
+.signin-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+}
+
+.signin-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: var(--radius-control);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.signin-brand-name {
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.01em;
+}
+
+.signin-heading {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-bold);
+  color: var(--text-primary);
+}
+
+/* 7.51:1 light, 8.49:1 dark on the raised surface. */
+.signin-subheading {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.signin-notice {
+  margin-top: var(--space-4);
+}
+
+.signin-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+}
+
+.signin-form .button {
+  margin-top: var(--space-1);
+}
+
+.signin-help {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}

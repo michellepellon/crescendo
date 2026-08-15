@@ -1,0 +1,19 @@
+/* ABOUTME: Frame for the edit screen. Shares the header rules with the new-clinic screen.
+   ABOUTME: Imported here so the edit route does not depend on the other route's stylesheet. */
+
+@import '../ClinicNew/ClinicNew.css';
+
+.clinic-edit-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: flex-start;
+  font-size: var(--text-sm);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.clinic-edit-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

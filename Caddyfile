@@ -1,0 +1,92 @@
+# Terminates TLS for the local stand-ins of the two production hostnames.
+#
+#   www.crescendoaba.com   the staff web app, plus the API under the same origin
+#   api.crescendoaba.com   the API on its own, for direct and external consumers
+#
+# WHY THE API IS SERVED FROM BOTH.
+#
+# The browser only ever talks to www, using relative paths. That keeps the app
+# and the API on ONE origin, which is what lets the session live in an httpOnly,
+# SameSite=Lax cookie the browser attaches by itself: no CORS, no preflight, no
+# credential reachable from JavaScript.
+#
+# The alternative -- the app on www calling api as a cross-origin host -- would
+# force two concessions. A CORS allowlist with credentials enabled, and a cookie
+# widened to Domain=crescendoaba.com so it reaches the other subdomain. That
+# second one means every subdomain that ever exists can read the session, which
+# is a poor trade for software that will hold clinical records.
+#
+# api.crescendoaba.com stays the canonical public identity of the API, and it is
+# what appears in Location and Link headers, so external consumers get correct
+# absolute URLs. The SPA normalises those to same-origin paths; see
+# web/src/lib/api.ts.
+
+{
+	# No ACME account, no public DNS challenge: `tls internal` below issues from
+	# Caddy's own CA, which is what makes unregistered hostnames work offline.
+	admin off
+	auto_https disable_redirects
+}
+
+# The API surface, named once and reused by both site blocks. Listed explicitly
+# rather than matched by a catch-all prefix, so adding a route to the API is a
+# deliberate change here too: anything not named below belongs to the web app,
+# which means a typo in a URL lands on the SPA's router instead of reaching Ruby.
+(api_routes) {
+	@api {
+		path /v1/*
+		path /health/*
+		path /openapi.json
+		path /problems/*
+		path /.well-known/*
+	}
+
+	handle @api {
+		reverse_proxy api:1812 {
+			# A slow DuckDB scan should surface as a slow response, not a 502.
+			transport http {
+				read_timeout 60s
+			}
+		}
+	}
+}
+
+# --- The staff web app -------------------------------------------------------
+www.crescendoaba.com {
+	tls internal
+
+	request_header X-Forwarded-Proto https
+	request_header X-Forwarded-Host www.crescendoaba.com
+
+	import api_routes
+
+	# Everything else is the SPA, including the Vite dev server's HMR websocket,
+	# which Caddy upgrades without extra configuration.
+	handle {
+		reverse_proxy web:5173
+	}
+
+	log {
+		format console
+	}
+}
+
+# --- The API on its own ------------------------------------------------------
+api.crescendoaba.com {
+	tls internal
+
+	request_header X-Forwarded-Proto https
+	request_header X-Forwarded-Host api.crescendoaba.com
+
+	import api_routes
+
+	# No SPA here. A browser that lands on the API host gets pointed at the app
+	# rather than a 404 that looks like an outage.
+	handle {
+		redir https://www.crescendoaba.com{uri} 302
+	}
+
+	log {
+		format console
+	}
+}

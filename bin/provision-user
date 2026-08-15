@@ -1,0 +1,265 @@
+#!/usr/bin/env ruby
+# ABOUTME: Provisions, lists and deactivates user accounts from the command line.
+# ABOUTME: The only way an account is created -- there is no public signup route.
+
+# frozen_string_literal: true
+
+# =============================================================================
+# provision-user -- account administration for Crescendo
+#
+#   bin/provision-user EMAIL --name NAME --role ROLE [--password PASS]
+#   bin/provision-user --list
+#   bin/provision-user --deactivate EMAIL
+#   bin/provision-user --reset-password EMAIL
+#   bin/provision-user --seed-dev
+#
+# Environment:
+#   DUCKDB_PATH   the database, same variable migrator.rb reads
+#   RACK_ENV      --seed-dev refuses to run unless this is 'development'
+#
+# -----------------------------------------------------------------------------
+# WHY THIS IS A SCRIPT AND NOT AN ENDPOINT
+#
+# Accounts are provisioned, never self-registered. This is staff software for a
+# clinical organisation: "anyone who reaches the login page can create an
+# account" is not a feature it wants, and the absence of a signup route is the
+# simplest possible way to guarantee that. User administration will grow a
+# proper authenticated UI behind can_manage_users; this script is what bootstraps
+# the first administrator, which that UI cannot do for itself.
+#
+# NOTE ON THE DATABASE LOCK
+#
+# A DuckDB file admits one writing process. While the API is up, Puma holds that
+# lock and this script cannot open the database. Stop the API first:
+#
+#   docker compose stop api
+#   docker compose run --rm --no-deps api ruby bin/provision-user ...
+#   docker compose start api
+# =============================================================================
+
+require 'io/console'
+require 'securerandom'
+
+require_relative '../lib/identity'
+require_relative '../lib/session'
+
+module ProvisionUser
+  # Long enough that guessing is not a threat model, short enough to read aloud
+  # once over a desk. Ambiguous characters are excluded because this value gets
+  # transcribed by a human exactly once.
+  ALPHABET = ('a'..'z').to_a + ('A'..'Z').to_a - %w[l I O] + (2..9).to_a.map(&:to_s)
+  GENERATED_LENGTH = 20
+
+  class Error < StandardError; end
+
+  module_function
+
+  def usage
+    <<~TEXT
+      Usage:
+        bin/provision-user EMAIL --name NAME --role ROLE [--password PASS]
+        bin/provision-user --list
+        bin/provision-user --deactivate EMAIL
+        bin/provision-user --reset-password EMAIL
+        bin/provision-user --seed-dev
+        bin/provision-user --help
+
+      Roles come from the user_roles table, not from this script. Run --list to
+      see the roles this database actually has.
+
+      Omit --password and one is generated and printed once. It is never stored
+      in the clear and cannot be recovered, only reset.
+
+      --seed-dev creates one account per role with a shared, well-known
+      development password so the web app can be signed into immediately. It
+      refuses to run unless RACK_ENV=development.
+
+      The API must be stopped first: a DuckDB file admits one writer.
+        docker compose stop api
+        docker compose run --rm --no-deps api ruby bin/provision-user ...
+        docker compose start api
+    TEXT
+  end
+
+  def roles
+    Store.with do |con|
+      Store.rows(
+        con.query('SELECT code, label, retired_at FROM user_roles ORDER BY display_order'),
+        %i[code label retired_at]
+      )
+    end
+  end
+
+  def generate_password = Array.new(GENERATED_LENGTH) { ALPHABET.sample(random: SecureRandom) }.join
+
+  # ---------------------------------------------------------------------------
+
+  def create(email, name:, role:, password: nil)
+    raise Error, '--name is required' if name.nil? || name.strip.empty?
+    raise Error, '--role is required' if role.nil?
+
+    live = roles.reject { |r| r[:retired_at] }.map { |r| r[:code] }
+    raise Error, "unknown role: #{role} (known roles: #{live.join(', ')})" unless live.include?(role)
+
+    if Identity.find_by_email(email)
+      raise Error, "an account already exists for #{Identity.normalize_email(email)}"
+    end
+
+    generated = password.nil?
+    password ||= generate_password
+
+    user = Identity.create(email: email, full_name: name, role: role, password: password)
+
+    puts "created #{user[:email]}  (#{role})"
+    return unless generated
+
+    puts
+    puts "  password: #{password}"
+    puts
+    puts '  This is shown once and is not recoverable. Hand it over in person or'
+    puts '  through a channel you would send a password over, then have it changed.'
+  end
+
+  def list
+    users = Store.with do |con|
+      Store.rows(
+        con.query(<<~SQL),
+          SELECT u.email, u.full_name, u.role, u.is_active, u.last_sign_in_at, u.locked_until
+          FROM users u ORDER BY u.email
+        SQL
+        %i[email full_name role is_active last_sign_in_at locked_until]
+      )
+    end
+
+    puts "database: #{ENV.fetch('DUCKDB_PATH', '(unset)')}"
+    puts
+
+    if users.empty?
+      puts '  no accounts yet'
+      puts '  create the first administrator with:'
+      puts '    bin/provision-user you@example.org --name "Your Name" --role administrator'
+    else
+      users.each do |user|
+        state = if !user[:is_active] then 'deactivated'
+                elsif user[:locked_until] && user[:locked_until].to_time > Time.now.utc then 'locked'
+                else 'active'
+                end
+        seen = user[:last_sign_in_at]&.getutc&.strftime('%Y-%m-%d') || 'never'
+        puts format('  %-12s %-34s %-16s last sign-in %s', state, user[:email], user[:role], seen)
+      end
+    end
+
+    puts
+    puts 'roles:'
+    roles.each do |role|
+      suffix = role[:retired_at] ? '  (retired)' : ''
+      puts format('  %-16s %s%s', role[:code], role[:label], suffix)
+    end
+  end
+
+  # Deactivation, not deletion: a user who has touched clinical records has to
+  # stay resolvable or the audit trail means nothing.
+  def deactivate(email)
+    user = Identity.find_by_email(email) or raise Error, "no account for #{email}"
+    raise Error, "#{user[:email]} is already deactivated" unless user[:is_active]
+
+    Identity.deactivate(user[:id])
+    revoked = Session.destroy_all_for(user[:id])
+
+    puts "deactivated #{user[:email]}"
+    puts "revoked #{revoked} live session#{'s' unless revoked == 1}"
+  end
+
+  # Revoking every session is not optional here. A password reset that leaves
+  # the old sessions working has not locked anybody out.
+  def reset_password(email)
+    user = Identity.find_by_email(email) or raise Error, "no account for #{email}"
+
+    password = generate_password
+    Identity.update(user[:id],
+                    password_hash: Password.create(password),
+                    password_changed_at: Time.now.utc,
+                    must_change_password: true,
+                    failed_sign_in_count: 0,
+                    locked_until: nil,
+                    updated_at: Time.now.utc)
+    revoked = Session.destroy_all_for(user[:id])
+
+    puts "reset the password for #{user[:email]}"
+    puts "revoked #{revoked} live session#{'s' unless revoked == 1}"
+    puts
+    puts "  password: #{password}"
+    puts
+    puts '  Shown once. The account is flagged to require a change on next sign-in.'
+  end
+
+  # A shared, well-known password is exactly the right thing for a throwaway
+  # development database and exactly the wrong thing anywhere else, which is why
+  # this refuses to run outside development rather than warning about it.
+  DEV_PASSWORD = 'development-only-password'
+
+  def seed_dev
+    unless ENV['RACK_ENV'] == 'development'
+      raise Error, "--seed-dev requires RACK_ENV=development (it is #{ENV.fetch('RACK_ENV', 'unset').inspect})"
+    end
+
+    created = roles.reject { |r| r[:retired_at] }.filter_map do |role|
+      email = "#{role[:code]}@crescendoaba.example"
+      next if Identity.find_by_email(email)
+
+      Identity.create(email: email, full_name: "Dev #{role[:label]}",
+                      role: role[:code], password: DEV_PASSWORD)
+      email
+    end
+
+    if created.empty?
+      puts 'development accounts already exist; nothing to do'
+    else
+      puts "created #{created.length} development account#{'s' unless created.length == 1}:"
+      created.each { |email| puts "  #{email}" }
+    end
+
+    puts
+    puts "  password for all of them: #{DEV_PASSWORD}"
+    puts '  These exist only because RACK_ENV=development. Never seed them elsewhere.'
+  end
+end
+
+# -----------------------------------------------------------------------------
+if $PROGRAM_NAME == __FILE__
+  args = ARGV.dup
+
+  def take(args, flag)
+    index = args.index(flag)
+    return nil unless index
+
+    value = args[index + 1]
+    args.slice!(index, 2)
+    value
+  end
+
+  begin
+    case args.first
+    when '--help', '-h', nil then puts ProvisionUser.usage
+    when '--list'            then ProvisionUser.list
+    when '--seed-dev'        then ProvisionUser.seed_dev
+    when '--deactivate'      then ProvisionUser.deactivate(args[1] || raise(ProvisionUser::Error, 'an email is required'))
+    when '--reset-password'  then ProvisionUser.reset_password(args[1] || raise(ProvisionUser::Error, 'an email is required'))
+    else
+      email = args.shift
+      raise ProvisionUser::Error, "unknown option: #{email}" if email.start_with?('-')
+
+      ProvisionUser.create(email,
+                           name: take(args, '--name'),
+                           role: take(args, '--role'),
+                           password: take(args, '--password'))
+    end
+  rescue ProvisionUser::Error, ArgumentError => e
+    warn "error: #{e.message}"
+    exit 1
+  rescue DuckDB::Error => e
+    warn "error: #{e.message}"
+    warn '(is the API holding the database lock? `docker compose stop api` first)'
+    exit 1
+  end
+end

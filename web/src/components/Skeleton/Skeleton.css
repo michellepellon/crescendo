@@ -1,0 +1,15 @@
+/* ABOUTME: The placeholder block. Deliberately still.
+   ABOUTME: A pulsing skeleton is unrequested motion, which this audience pays for. */
+
+.skeleton {
+  display: block;
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-subtle);
+}
+
+/* A page-level stack of placeholders, used before any screen has rendered. */
+.skeleton-stack {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-5);
+}

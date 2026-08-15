@@ -1,0 +1,166 @@
+/* ABOUTME: Layout for the persistent masthead and the main content column.
+   ABOUTME: The current section is marked by weight and a rule, not by colour alone. */
+
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-page);
+}
+
+.shell-header {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  background: var(--surface-raised);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.shell-header-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  max-width: 88rem;
+  margin: 0 auto;
+  padding: var(--space-3) var(--space-5);
+}
+
+.shell-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
+.shell-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: var(--radius-control);
+  background: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.shell-brand-name {
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+}
+
+.shell-nav {
+  display: flex;
+  gap: var(--space-1);
+  flex: 1;
+}
+
+.shell-nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-control);
+  /* 16.4:1 light, 13.9:1 dark. */
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-normal);
+  text-decoration: none;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.shell-nav-link:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+/* Current section: heavier, tinted, and underscored. Three signals, because
+   one of them is hue and hue cannot be the only one. */
+.shell-nav-link-active {
+  background: var(--accent-subtle);
+  font-weight: var(--weight-medium);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.shell-header-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
+.shell-user-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2rem;
+  padding: var(--space-1) var(--space-3);
+  background: transparent;
+  color: var(--text-primary);
+  border: 1px solid var(--text-muted);
+  border-radius: var(--radius-control);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.shell-user-trigger:hover {
+  background: var(--surface-hover);
+}
+
+.shell-user-name {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-label .shell-user-email {
+  display: block;
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+  word-break: break-all;
+}
+
+.menu-label .shell-user-role {
+  display: block;
+  color: var(--text-secondary);
+}
+
+.shell-main {
+  flex: 1;
+  width: 100%;
+  max-width: 88rem;
+  margin: 0 auto;
+  padding: var(--space-5);
+}
+
+.shell-main:focus {
+  outline: none;
+}
+
+.shell-notice {
+  margin-bottom: var(--space-5);
+}
+
+@media (max-width: 48rem) {
+  .shell-header-inner {
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    padding: var(--space-3);
+  }
+
+  .shell-nav {
+    order: 3;
+    flex-basis: 100%;
+  }
+
+  .shell-user-name {
+    max-width: 7rem;
+  }
+
+  .shell-main {
+    padding: var(--space-4) var(--space-3);
+  }
+}

@@ -1,0 +1,148 @@
+/* ABOUTME: Global element defaults, focus behaviour and shared layout utilities.
+   ABOUTME: Everything here resolves through tokens.css; no literal colours live in this file. */
+
+/*
+ * BORDER CONTRAST NOTE
+ *   WCAG 1.4.11 wants 3:1 for the boundary of an interactive control. Measured
+ *   against --surface-raised, --border-default reaches 1.59:1 and --border-strong
+ *   reaches 2.49:1 in light mode, so neither can carry an input edge on its own.
+ *   --text-muted measures 4.39:1 light and 5.20:1 dark, so interactive controls
+ *   take their border from --text-muted and the softer border tokens are kept for
+ *   dividers and container edges, which carry no state and need no ratio.
+ *
+ * FOCUS RING NOTE
+ *   --focus-ring against a filled accent button is 1.05:1 light and 1.02:1 dark, so the ring is drawn
+ *   outside the control with outline-offset, where it sits on the page surface
+ *   and measures 5.63:1 light / 7.59:1 dark.
+ */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--surface-page);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+figure,
+blockquote,
+dl,
+dd {
+  margin: 0;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-size: inherit;
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+}
+
+ul,
+ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+img,
+svg {
+  display: block;
+  max-width: 100%;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+a {
+  color: var(--accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+/* Excludes the button-shaped links. Without the exclusion this rule outranks
+   .button-primary on specificity and repaints a filled button's label in the
+   accent colour on hover, which lands at about 1.3:1 against its own fill. */
+a:not(.button):hover {
+  color: var(--accent-hover);
+}
+
+/* One focus treatment for the whole app. Offset so it reads on filled controls. */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+
+/* Radix sets data-state on the trigger it opens; keep the ring while open. */
+[data-state='open']:focus-visible {
+  outline: 2px solid var(--focus-ring);
+}
+
+::selection {
+  background: var(--accent-subtle);
+  color: var(--text-primary);
+}
+
+/* Available to screen readers, absent from the visual layout. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Keyboard users land here first and can jump past the navigation. */
+.skip-link {
+  position: absolute;
+  left: var(--space-3);
+  top: var(--space-3);
+  z-index: var(--z-toast);
+  transform: translateY(-200%);
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  border: 1px solid var(--text-muted);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-overlay);
+  text-decoration: none;
+  transition: transform var(--duration-base) var(--ease);
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+.data {
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,87 @@
+# Local development stack. `docker compose up` gives you the API answering at
+# https://api.crescendoaba.com -- see bin/setup-local-domain for the two host
+# level prerequisites (a hosts entry and trusting Caddy's CA).
+
+name: crescendo
+
+services:
+  # 6379 stays on its default: boring infrastructure, memorable app ports.
+  redis:
+    image: redis:8-alpine
+    # Idempotency records are recoverable state -- a replay after a Redis restart
+    # re-executes rather than returning a stale response, which is correct but
+    # surprising, so persist them anyway.
+    command: redis-server --save 60 1 --appendonly no
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    # Source is bind-mounted, so edits are live and only a Gemfile change needs
+    # a rebuild. The named volume keeps the database off the host filesystem.
+    volumes:
+      - .:/app
+      - api-data:/data
+    environment:
+      DUCKDB_PATH: /data/crescendo.duckdb
+      MIGRATE_DIR: /app/db/migrations
+      API_BASE_URL: https://api.crescendoaba.com
+      REDIS_URL: redis://redis:6379/0
+      RACK_ENV: development
+      PORT: 1812
+    # 1812: the Overture, for the loudest crescendo on record. Exposed on the
+    # host too so you can bypass Caddy when debugging TLS is not the point.
+    ports:
+      - "1812:1812"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "ruby", "-e", "require 'net/http'; exit(Net::HTTP.get_response(URI('http://127.0.0.1:1812/health/ready')).code == '200' ? 0 : 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  # The SPA. Reached only through Caddy, never on its own port, so that the app
+  # and the API share one origin and therefore one session cookie.
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.dev
+    volumes:
+      - ./web:/app
+      # An anonymous volume so the container's node_modules (built for Linux)
+      # is not shadowed by whatever the bind mount brings from macOS.
+      - /app/node_modules
+    environment:
+      NODE_ENV: development
+
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The CA outlives the container; re-issuing it on every `up` would mean
+      # re-trusting it on every `up`.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_started
+      web:
+        condition: service_started
+
+volumes:
+  api-data:
+  redis-data:
+  caddy-data:
+  caddy-config:

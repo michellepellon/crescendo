@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# ABOUTME: Makes www. and api.crescendoaba.com resolve and validate on this machine.
+# ABOUTME: Adds hosts entries and trusts the CA that Caddy issues the dev certs from.
+
+set -euo pipefail
+
+APP_DOMAIN="www.crescendoaba.com"
+API_DOMAIN="api.crescendoaba.com"
+DOMAINS="$APP_DOMAIN $API_DOMAIN"
+HOSTS_FILE="/etc/hosts"
+MARKER="# crescendo local development"
+CA_CONTAINER_PATH="/data/caddy/pki/authorities/local/root.crt"
+CA_LOCAL_PATH="${TMPDIR:-/tmp}/crescendo-caddy-root.crt"
+CA_NAME="Caddy Local Authority"
+
+usage() {
+	cat <<EOF
+Usage: bin/setup-local-domain [--check | --uninstall | --help]
+
+Point www.crescendoaba.com (the staff app) and api.crescendoaba.com
+(the API) at this machine, and trust the certificate the local stack
+serves them with. Two changes, both of which need sudo:
+
+  1. ${HOSTS_FILE}    adds 127.0.0.1 for both hostnames
+  2. System keychain  trusts Caddy's local root CA, so curl and browsers
+                      accept the dev certificate instead of warning
+
+Both are reversible with --uninstall, and both are idempotent -- re-running
+this script when everything is already in place changes nothing.
+
+  --check      report what is and is not in place, change nothing, exit 1 if
+               anything is missing (suitable for a pre-flight in CI or a script)
+  --uninstall  remove the hosts entry and untrust the CA
+  --help       this message
+
+The CA only exists once Caddy has started at least once, so run
+\`docker compose up -d\` before running this.
+EOF
+}
+
+log()  { printf '  %s\n' "$*"; }
+ok()   { printf '  \033[32mok\033[0m    %s\n' "$*"; }
+miss() { printf '  \033[33mmissing\033[0m %s\n' "$*"; }
+die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+hosts_entry_present() {
+	grep -qE "^[^#]*[[:space:]]${1}([[:space:]]|$)" "$HOSTS_FILE"
+}
+
+all_hosts_entries_present() {
+	for domain in $DOMAINS; do
+		hosts_entry_present "$domain" || return 1
+	done
+}
+
+ca_trusted() {
+	security find-certificate -c "$CA_NAME" /Library/Keychains/System.keychain >/dev/null 2>&1
+}
+
+# Caddy generates the CA on first start; before that there is nothing to trust.
+export_ca() {
+	local cid
+	cid="$(docker compose ps -q caddy 2>/dev/null || true)"
+	[ -n "$cid" ] || die "the caddy container is not running -- start it with \`docker compose up -d\` first"
+
+	docker compose cp "caddy:${CA_CONTAINER_PATH}" "$CA_LOCAL_PATH" >/dev/null 2>&1 \
+		|| die "could not read ${CA_CONTAINER_PATH} from the caddy container.
+       Caddy issues its CA lazily on the first TLS handshake. Try:
+         curl -sk https://127.0.0.1/health/live --resolve ${API_DOMAIN}:443:127.0.0.1
+       then run this script again."
+}
+
+do_check() {
+	local missing=0
+	echo "checking local setup for ${APP_DOMAIN} and ${API_DOMAIN}"
+	echo
+
+	for domain in $DOMAINS; do
+		if hosts_entry_present "$domain"; then ok "${HOSTS_FILE} resolves ${domain}"
+		else miss "${HOSTS_FILE} has no entry for ${domain}"; missing=1; fi
+	done
+
+	if ca_trusted; then ok "\"${CA_NAME}\" is trusted in the System keychain"
+	else miss "\"${CA_NAME}\" is not trusted -- TLS will warn"; missing=1; fi
+
+	echo
+	if [ "$missing" -eq 0 ]; then
+		log "everything is in place. Verify end to end with:"
+		log "  open https://${APP_DOMAIN}"
+		log "  curl -sS https://${API_DOMAIN}/health/ready"
+	else
+		log "run \`bin/setup-local-domain\` to fix the above"
+	fi
+	return "$missing"
+}
+
+do_install() {
+	echo "setting up ${APP_DOMAIN} and ${API_DOMAIN} for local development"
+	echo
+
+	if all_hosts_entries_present; then
+		ok "${HOSTS_FILE} already resolves both hostnames"
+	else
+		log "adding ${APP_DOMAIN} and ${API_DOMAIN} to ${HOSTS_FILE} (sudo)"
+		# tee -a rather than a redirect, because the redirect is performed by the
+		# unprivileged shell and sudo never reaches the file.
+		{
+			printf '\n%s\n' "$MARKER"
+			for domain in $DOMAINS; do
+				hosts_entry_present "$domain" || printf '127.0.0.1 %s\n' "$domain"
+			done
+		} | sudo tee -a "$HOSTS_FILE" >/dev/null
+		ok "${HOSTS_FILE} updated"
+	fi
+
+	if ca_trusted; then
+		ok "\"${CA_NAME}\" is already trusted"
+	else
+		log "exporting Caddy's root CA from the container"
+		export_ca
+		log "trusting ${CA_LOCAL_PATH} in the System keychain (sudo)"
+		sudo security add-trusted-cert -d -r trustRoot \
+			-k /Library/Keychains/System.keychain "$CA_LOCAL_PATH"
+		ok "\"${CA_NAME}\" trusted"
+	fi
+
+	echo
+	log "done. Verify with:"
+	log "  open https://${APP_DOMAIN}"
+	log "  curl -sS https://${API_DOMAIN}/health/ready"
+}
+
+do_uninstall() {
+	echo "removing local setup for ${APP_DOMAIN} and ${API_DOMAIN}"
+	echo
+
+	if all_hosts_entries_present || hosts_entry_present "$APP_DOMAIN" || hosts_entry_present "$API_DOMAIN"; then
+		log "removing the crescendoaba.com entries from ${HOSTS_FILE} (sudo)"
+		sudo sed -i '' -e "/^${MARKER}\$/d" "$HOSTS_FILE"
+		for domain in $DOMAINS; do
+			sudo sed -i '' -e "/[[:space:]]${domain}\$/d" "$HOSTS_FILE"
+		done
+		ok "${HOSTS_FILE} cleaned"
+	else
+		ok "${HOSTS_FILE} has no entry to remove"
+	fi
+
+	if ca_trusted; then
+		log "untrusting \"${CA_NAME}\" (sudo)"
+		sudo security delete-certificate -c "$CA_NAME" /Library/Keychains/System.keychain
+		ok "\"${CA_NAME}\" untrusted"
+	else
+		ok "\"${CA_NAME}\" was not trusted"
+	fi
+}
+
+[ "$(uname -s)" = "Darwin" ] || die "this script only knows how to configure macOS"
+
+case "${1:-}" in
+	--check)     do_check ;;
+	--uninstall) do_uninstall ;;
+	--help|-h)   usage ;;
+	"")          do_install ;;
+	*)           usage; die "unknown option: $1" ;;
+esac

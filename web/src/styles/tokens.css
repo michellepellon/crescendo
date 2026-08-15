@@ -1,0 +1,242 @@
+/* ABOUTME: The whole design system as CSS custom properties, light and dark.
+   ABOUTME: Every color, size and duration in the app resolves through a token here. */
+
+/*
+ * DESIGN READ
+ *   Clinical operations UI for ABA clinic staff (coordinators, BCBAs,
+ *   administrators), calm and high-legibility, built on Radix primitives with a
+ *   bespoke token system rather than a themed component package, so the visual
+ *   identity belongs to this product and the accessibility behaviour does not
+ *   have to be re-derived.
+ *
+ *   DESIGN_VARIANCE 3 / MOTION_INTENSITY 2 / VISUAL_DENSITY 6.
+ *   Low variance and low motion because a regulated, accessibility-critical
+ *   audience overrides aesthetic preference. Density above a marketing page
+ *   because this is operational data people read all day.
+ *
+ * WHY THESE CHOICES, SPECIFICALLY FOR AUTISM AND IDD CARE
+ *
+ *   Sensory load. Autistic staff and clients are a first-class audience, not an
+ *   edge case. High-chroma pairs vibrate, pure white glares, and animation that
+ *   arrives unrequested is a cost rather than delight. So: desaturated accent,
+ *   off-white ground, motion that is transitions only and collapses to nothing
+ *   under prefers-reduced-motion.
+ *
+ *   Legibility. Atkinson Hyperlegible Next was drawn by the Braille Institute
+ *   to disambiguate characters that collapse into each other at small sizes -
+ *   1/l/I, 0/O, rn/m. In a clinic, misreading a digit of an NPI or a phone
+ *   number has consequences, so the typeface is chosen for the failure mode,
+ *   not for the mood.
+ *
+ *   Color is never the only signal. Every status renders as shape plus text as
+ *   well as hue (WCAG 1.4.1). Roughly one man in twelve cannot separate the red
+ *   from the green.
+ *
+ *   Predictability. Navigation does not move, panels do not reflow under the
+ *   cursor, and nothing auto-plays. Knowing where things will be is an
+ *   accessibility feature.
+ */
+
+/* ---------------------------------------------------------------------------
+   Light. The complete palette lives here on bare :root, so the un-stamped
+   default state always resolves.
+   --------------------------------------------------------------------------- */
+:root {
+  /* Surfaces. Not #ffffff: a pure white panel under clinic ceiling lighting is
+     a glare source, and the small step down costs nothing in contrast. */
+  --surface-page: #f7f8f8;
+  --surface-raised: #fdfdfd;
+  --surface-sunken: #eef0f1;
+  --surface-hover: #e8ebec;
+  --surface-selected: #dfe7e6;
+
+  /* Text. Not #000000. Near-black with a faint cool cast so it sits with the
+     accent rather than against it. */
+  --text-primary: #16201f;
+  --text-secondary: #4a5654;
+  --text-muted: #6d7a78;
+  --text-on-accent: #ffffff;
+
+  --border-subtle: #dde1e1;
+  --border-default: #c6cdcc;
+  --border-strong: #9aa5a3;
+
+  /* One accent, locked for the whole app. Desaturated petrol: calm, distinct
+     from every semantic hue below, and specifically not the AI-purple or the
+     saturated healthcare-blue that every clinical product reaches for. */
+  --accent: #1d6b64;
+  --accent-hover: #175853;
+  --accent-active: #124541;
+  --accent-subtle: #e3edec;
+  --accent-border: #a7c6c2;
+
+  /* Semantic status. Reserved exclusively for state. Never decoration, never a
+     section heading, never a hover. If one of these appears, it means
+     something. */
+  --status-ok: #1f6b45;
+  --status-ok-subtle: #e2efe8;
+  --status-warn: #7d5a11;
+  --status-warn-subtle: #f6efdd;
+  --status-danger: #9b2231;
+  --status-danger-subtle: #f7e4e6;
+  --status-neutral: #4a5654;
+  --status-neutral-subtle: #e9ecec;
+
+  /* Focus. Deliberately not the accent: a focus ring has to be visible on top
+     of accent-colored controls too. */
+  --focus-ring: #0b5cd5;
+
+  color-scheme: light;
+}
+
+/* Dark, for the un-stamped system-preference state. Guarded so an explicit
+   light choice still wins over a dark OS. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --surface-page: #101615;
+    --surface-raised: #18201f;
+    --surface-sunken: #0b100f;
+    --surface-hover: #212b29;
+    --surface-selected: #24352f;
+
+    --text-primary: #e7ecea;
+    --text-secondary: #b0bcb9;
+    --text-muted: #859390;
+    --text-on-accent: #08100f;
+
+    --border-subtle: #263130;
+    --border-default: #35423f;
+    --border-strong: #536360;
+
+    /* Lifted and slightly desaturated so it carries the same weight on a dark
+       ground without glowing. Hierarchy parity, not a hue change. */
+    --accent: #5fb3a8;
+    --accent-hover: #74c3b8;
+    --accent-active: #8ed2c8;
+    --accent-subtle: #16302c;
+    --accent-border: #2f5b55;
+
+    --status-ok: #6cc08c;
+    --status-ok-subtle: #14261c;
+    --status-warn: #d9b25f;
+    --status-warn-subtle: #2a2213;
+    --status-danger: #e58b95;
+    --status-danger-subtle: #2d171b;
+    --status-neutral: #9aa8a5;
+    --status-neutral-subtle: #1d2625;
+
+    --focus-ring: #6ea8ff;
+
+    color-scheme: dark;
+  }
+}
+
+/* And again for the explicit toggle, so it wins in both directions. */
+:root[data-theme='dark'] {
+  --surface-page: #101615;
+  --surface-raised: #18201f;
+  --surface-sunken: #0b100f;
+  --surface-hover: #212b29;
+  --surface-selected: #24352f;
+
+  --text-primary: #e7ecea;
+  --text-secondary: #b0bcb9;
+  --text-muted: #859390;
+  --text-on-accent: #08100f;
+
+  --border-subtle: #263130;
+  --border-default: #35423f;
+  --border-strong: #536360;
+
+  --accent: #5fb3a8;
+  --accent-hover: #74c3b8;
+  --accent-active: #8ed2c8;
+  --accent-subtle: #16302c;
+  --accent-border: #2f5b55;
+
+  --status-ok: #6cc08c;
+  --status-ok-subtle: #14261c;
+  --status-warn: #d9b25f;
+  --status-warn-subtle: #2a2213;
+  --status-danger: #e58b95;
+  --status-danger-subtle: #2d171b;
+  --status-neutral: #9aa8a5;
+  --status-neutral-subtle: #1d2625;
+
+  --focus-ring: #6ea8ff;
+
+  color-scheme: dark;
+}
+
+/* ---------------------------------------------------------------------------
+   Type, space, shape, motion. Mode-independent.
+   --------------------------------------------------------------------------- */
+:root {
+  --font-ui: 'Atkinson Hyperlegible Next', system-ui, -apple-system, sans-serif;
+
+  /* Identifiers, timestamps and anything that lines up in a column. Plex Mono
+     keeps digit widths equal and keeps 0 distinct from O. */
+  --font-data: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* A modest scale. Hierarchy comes from weight and color before size, because
+     oversized headings in an operational tool waste the screen a clinician is
+     actually trying to read. */
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.9375rem;
+  --text-md: 1.0625rem;
+  --text-lg: 1.375rem;
+  --text-xl: 1.75rem;
+
+  --leading-tight: 1.25;
+  --leading-normal: 1.55;
+
+  --weight-normal: 400;
+  --weight-medium: 600;
+  --weight-bold: 700;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+
+  /* SHAPE CONSISTENCY LOCK. One documented rule, followed everywhere:
+     containers 8px, controls 6px, pills fully round. Nothing else. */
+  --radius-container: 8px;
+  --radius-control: 6px;
+  --radius-pill: 999px;
+
+  /* Tinted to the surface hue rather than pure black, and shallow. Elevation
+     here means "this floats above the page", not "this is dramatic". */
+  --shadow-raised: 0 1px 2px rgba(22, 32, 31, 0.06), 0 2px 8px rgba(22, 32, 31, 0.04);
+  --shadow-overlay: 0 8px 32px rgba(22, 32, 31, 0.16);
+
+  /* MOTION_INTENSITY 2. Transitions only, and short enough to read as
+     responsiveness rather than as animation. */
+  --duration-fast: 90ms;
+  --duration-base: 140ms;
+  --ease: cubic-bezier(0.2, 0, 0.2, 1);
+
+  /* Layering, declared once. Arbitrary z-index values scattered through
+     components are how stacking bugs get born. */
+  --z-content: 1;
+  --z-sticky: 10;
+  --z-overlay: 100;
+  --z-toast: 200;
+}
+
+/* Motion is a preference the operating system already knows about. Honour it
+   globally rather than per-component, so a component added later cannot forget. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

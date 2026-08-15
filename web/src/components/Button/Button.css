@@ -1,0 +1,109 @@
+/* ABOUTME: Button styling for all four weights, both themes.
+   ABOUTME: Contrast ratios for each pairing are recorded beside the rule that sets them. */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+  text-align: center;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease),
+    border-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease),
+    opacity var(--duration-fast) var(--ease);
+}
+
+.button-medium {
+  /* 40px tall at the base scale, which clears the 24px WCAG 2.2 target minimum
+     with room for a mis-aimed tap. */
+  min-height: 2.5rem;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-base);
+}
+
+.button-small {
+  min-height: 2rem;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.button-icon {
+  display: inline-flex;
+  flex: none;
+}
+
+/* Filled accent. --text-on-accent on --accent measures 6.29:1 light,
+   7.79:1 dark. */
+.button-primary {
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+
+.button-primary:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--accent-hover);
+}
+
+.button-primary:active:not(:disabled):not([aria-disabled='true']) {
+  background: var(--accent-active);
+}
+
+/* Outlined. --text-primary on --surface-raised measures 16.4:1 light,
+   13.9:1 dark. The border takes --text-muted for the 3:1 that WCAG 1.4.11
+   wants of a control boundary; --border-default reaches only 1.59:1. */
+.button-secondary {
+  background: var(--surface-raised);
+  color: var(--text-primary);
+  border-color: var(--text-muted);
+}
+
+.button-secondary:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--surface-hover);
+}
+
+.button-secondary:active:not(:disabled):not([aria-disabled='true']) {
+  background: var(--surface-selected);
+}
+
+/* No fill until it is wanted. Still 15.7:1 on the page surface. */
+.button-ghost {
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.button-ghost:hover:not(:disabled):not([aria-disabled='true']) {
+  background: var(--surface-hover);
+}
+
+.button-ghost:active:not(:disabled):not([aria-disabled='true']) {
+  background: var(--surface-selected);
+}
+
+/* Destructive, filled, and used only where the consequence is real.
+   --text-on-accent on --status-danger measures 7.87:1 light, 7.75:1 dark. */
+.button-danger {
+  background: var(--status-danger);
+  color: var(--text-on-accent);
+}
+
+.button-danger:hover:not(:disabled):not([aria-disabled='true']) {
+  filter: saturate(1.15);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* Pending keeps full contrast: an unreadable button is not a clearer signal
+   that something is happening, and aria-busy already says so. */
+.button[aria-busy='true'] {
+  cursor: progress;
+}

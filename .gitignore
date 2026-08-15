@@ -1,0 +1,11 @@
+# DuckDB database files live outside version control -- they are rebuilt from
+# db/migrations plus bin/generate, and a committed one drifts silently.
+*.duckdb
+*.duckdb.wal
+/data/
+
+# Caddy's local CA and issued certificates, regenerated on demand.
+/tmp/caddy/
+
+.env
+.env.local
