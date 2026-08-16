@@ -134,6 +134,23 @@ module Generator
     Site.new(locality: l, region: r, postal_codes: z, time_zone: tz, area_codes: ac, lat: lat, lng: lng).freeze
   }.freeze
 
+  # How the states in SITES group into Areas.
+  #
+  # Every state that appears above must appear here exactly once, and a test
+  # asserts it: a state missing from this map would silently produce markets
+  # with nowhere to hang, and a state in two areas would put one market under
+  # two parents. The groupings are the ordinary multi-state regions an operator
+  # of this size actually uses, not one area per state -- a single-market area
+  # is an org chart nobody would draw.
+  AREAS = {
+    'Texas' => %w[TX],
+    'Southwest' => %w[AZ NV UT],
+    'Mountain' => %w[CO],
+    'Southeast' => %w[FL GA NC TN],
+    'Great Lakes' => %w[IL IN],
+    'Pacific' => %w[CA WA]
+  }.freeze
+
   # Degrees of jitter around the city centre. About four miles, which keeps every
   # site inside its own metro and nowhere near a state line.
   COORD_JITTER = 0.06
@@ -320,6 +337,62 @@ module Generator
 
   # Returns an array of attribute hashes keyed by Store::CLINIC_COLUMNS, ready
   # for Store.insert_clinic. Pure: no database, no clock, no global state.
+  # Builds the organization tree from the same site table the clinics come from,
+  # so the two agree by construction rather than by coincidence: every market is
+  # a locality that actually has clinics, and every area groups states that
+  # actually appear.
+  #
+  # Idempotent by refusing rather than by merging. A tree that already exists may
+  # have been reorganised deliberately, and quietly adding the units this file
+  # thinks should be there would overwrite somebody's decision.
+  def org(dry_run: false)
+    require_relative '../lib/org'
+
+    if Org.root
+      puts 'the organization tree already exists; nothing to do'
+      puts 'run `bin/generate org` against an empty tree, or reorganise through the API'
+      return
+    end
+
+    states = SITES.map(&:region).uniq
+    unmapped = states - AREAS.values.flatten
+    raise Error, "no area covers #{unmapped.join(', ')}; add them to AREAS" unless unmapped.empty?
+
+    areas = AREAS.filter_map do |name, members|
+      localities = SITES.select { |site| members.include?(site.region) }.map(&:locality).uniq.sort
+      next if localities.empty?
+
+      [name, localities]
+    end
+
+    if dry_run
+      puts 'would create:'
+      puts "  Crescendo  (organization)"
+      areas.each do |name, localities|
+        puts "    #{name}  (area, #{localities.length} markets)"
+        localities.each { |l| puts "      #{l}" }
+      end
+      return
+    end
+
+    root = Org.create!(unit_type: 'organization', name: 'Crescendo', parent_id: nil)
+    markets = 0
+    areas.each do |name, localities|
+      area = Org.create!(unit_type: 'area', name: name, parent_id: root[:id])
+      localities.each do |locality|
+        Org.create!(unit_type: 'market', name: locality, parent_id: area[:id])
+        markets += 1
+      end
+    end
+
+    puts "created 1 organization, #{areas.length} areas, #{markets} markets"
+    puts "database: #{ENV.fetch('DUCKDB_PATH', '(unset)')}"
+    puts
+    areas.each { |name, localities| puts format('  %-14s %2d markets', name, localities.length) }
+    puts
+    puts "integrity violations: #{Store.with { |c| c.query('SELECT count(*) FROM v_org_integrity').to_a.first.first }}"
+  end
+
   def build(count: DEFAULT_COUNT, seed: DEFAULT_SEED, statuses:)
     count = Integer(count)
     raise Error, "count must be between 1 and #{MAX_COUNT}, got #{count}" unless count.between?(1, MAX_COUNT)
@@ -732,6 +805,8 @@ module Generator
     end
 
     case options[:command]
+    when 'org'
+      org(dry_run: options[:dry_run])
     when 'clinics'
       clinics(count: options[:count], seed: options[:seed],
               truncate: options[:truncate], dry_run: options[:dry_run])

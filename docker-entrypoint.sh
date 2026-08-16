@@ -17,6 +17,10 @@ bundle exec ruby migrator.rb up
 # Both seeds run here rather than later because this is the one moment in the
 # container's life when Puma does not yet hold the DuckDB write lock.
 if [ "${SEED_ON_BOOT:-true}" = "true" ] && [ "${RACK_ENV}" = "development" ]; then
+	# The organization tree first: it is what clinics will hang off, and it
+	# refuses rather than merges if one already exists.
+	bundle exec ruby bin/generate org
+
 	if [ "$(bundle exec ruby -e 'require "./lib/store"; print Store.count_clinics')" = "0" ]; then
 		echo "seeding development clinics (SEED_ON_BOOT=false to skip)"
 		bundle exec ruby bin/generate clinics
