@@ -36,6 +36,11 @@ module Store
   # zero rows -- so it re-reads to decide between 404 and 412.
   class StaleWrite < StandardError; end
 
+  # Two writers touched the same rows inside overlapping transactions. Distinct
+  # from StaleWrite, which is one writer losing an optimistic-concurrency check:
+  # this one nobody predicted and retrying is reasonable.
+  class Conflict < StandardError; end
+
   module_function
 
   # Opened lazily so that requiring this file does not demand a database. Tests
@@ -49,6 +54,48 @@ module Store
   end
 
   def with(&blk) = pool.with(&blk)
+
+  # Runs a block inside one transaction, on ONE pooled connection.
+  #
+  # Every other method here is a single statement, which is why none of them
+  # need this: DuckDB gives a statement atomicity for free. Moving a unit is not
+  # a single statement -- it closes a placement, opens another, and rewrites a
+  # subtree of paths -- so it needs a real transaction, and it needs all of that
+  # on the same connection.
+  #
+  # The connection is yielded so a caller can be explicit about what runs where.
+  # It is not load-bearing for correctness: ConnectionPool#with is reentrant per
+  # thread, so a nested `Store.with` inside this block hands back the SAME
+  # connection and therefore stays inside the transaction. Verified, because the
+  # opposite would be an easy and invisible way to write outside a transaction
+  # you believed you were in. Prefer the yielded connection anyway -- it says at
+  # the call site which statements are meant to be atomic together.
+  #
+  # Do NOT nest transactions. DuckDB has no nested transactions, and a nested
+  # BEGIN would silently join the outer one and then commit it early.
+  def transaction
+    with do |con|
+      con.query('BEGIN TRANSACTION')
+      begin
+        result = yield con
+        con.query('COMMIT')
+        result
+      rescue StandardError
+        con.query('ROLLBACK')
+        raise
+      end
+    end
+  rescue DuckDB::Error => e
+    raise Conflict, 'another write touched the same rows; retry the operation' if conflict?(e)
+
+    raise
+  end
+
+  # DuckDB reports a write-write conflict as a bare DuckDB::Error, and it raises
+  # at the conflicting statement rather than at COMMIT. Without this it reaches
+  # a client as a 500, which is the wrong answer: nothing is broken, the caller
+  # simply lost a race and retrying is reasonable.
+  def conflict?(error) = error.message.include?('TransactionContext Error')
 
   # Drops the memoized handles so a test can repoint DUCKDB_PATH mid-process.
   # Not used by the running server, where the path is fixed at boot.
