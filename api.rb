@@ -3,6 +3,7 @@
 
 # frozen_string_literal: true
 
+require 'date'
 require 'json'
 require 'roda'
 require 'securerandom'
@@ -16,6 +17,7 @@ require_relative 'lib/idempotency'
 require_relative 'lib/openapi'
 require_relative 'lib/rate_limit'
 require_relative 'lib/auth'
+require_relative 'lib/org'
 
 class API < Roda
   API_VERSION = 'v1'
@@ -250,6 +252,138 @@ class API < Roda
   end
 
   def symbolize(hash) = hash.to_h { |k, v| [k.to_sym, v] }
+
+  # ---------------------------------------------------------------------------
+  # The organization tree
+  # ---------------------------------------------------------------------------
+
+  # Org raises for the structural rules the database cannot hold. Translating
+  # them here keeps every route from repeating the same three rescues, and keeps
+  # the distinction the caller cares about: a wrong parent is the client's
+  # mistake to fix, a lost race is not.
+  def with_org_errors
+    yield
+  rescue Org::WrongDepth, Org::Cycle => e
+    validation_problem!([{ pointer: '/parent_id', detail: e.message }])
+  rescue Org::NotAMove => e
+    validation_problem!([{ pointer: '/effective_from', detail: e.message }])
+  rescue Org::Error => e
+    problem!(:validation_error, detail: e.message)
+  rescue Store::Conflict => e
+    problem!(:conflict, detail: e.message)
+  end
+
+  def render_org_unit(unit)
+    {
+      'id' => unit[:id],
+      'unit_type' => unit[:unit_type],
+      'name' => unit[:name],
+      'code' => unit[:code],
+      'parent_id' => unit[:parent_id],
+      # The path is ids, not names, so a client rendering a breadcrumb resolves
+      # them against the collection rather than reading them out of the string.
+      'path' => unit[:path],
+      'depth' => unit[:depth],
+      'is_root' => unit[:is_root] == true,
+      'retired_at' => render_time(unit[:retired_at]),
+      'created_at' => render_time(unit[:created_at]),
+      'updated_at' => render_time(unit[:updated_at]),
+      'version' => unit[:version]
+    }
+  end
+
+  def render_org_type(type)
+    {
+      'code' => type[:code],
+      'label' => type[:label],
+      'description' => type[:description],
+      'display_order' => type[:display_order],
+      'depth' => type[:depth],
+      'is_root' => type[:is_root],
+      'requires_parent' => type[:requires_parent],
+      'can_contain_units' => type[:can_contain_units],
+      'can_contain_clinics' => type[:can_contain_clinics],
+      'allows_leader' => type[:allows_leader],
+      'counts_toward_rollup' => type[:counts_toward_rollup],
+      'is_scope_assignable' => type[:is_scope_assignable],
+      'retired_at' => render_time(type[:retired_at])
+    }
+  end
+
+  def render_placement(placement)
+    {
+      'id' => placement[:id],
+      'subject_kind' => placement[:subject_kind],
+      'subject_id' => placement[:subject_id],
+      'parent_id' => placement[:parent_id],
+      'effective_from' => placement[:effective_from]&.strftime('%Y-%m-%d'),
+      'effective_to' => placement[:effective_to]&.strftime('%Y-%m-%d'),
+      'recorded_at' => render_time(placement[:recorded_at]),
+      'recorded_by' => placement[:recorded_by],
+      'superseded_at' => render_time(placement[:superseded_at]),
+      'superseded_by' => placement[:superseded_by],
+      'note' => placement[:note]
+    }
+  end
+
+  def render_time(value) = value&.getutc&.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+  ORG_UNIT_WRITABLE = %w[unit_type name code parent_id effective_from].freeze
+  ORG_UNIT_PATCHABLE = %w[name code].freeze
+
+  def validate_org_unit(attrs)
+    errors = []
+    return [{ pointer: '', detail: 'must be a JSON object' }] unless attrs.is_a?(Hash)
+
+    attrs.each_key do |key|
+      next if ORG_UNIT_WRITABLE.include?(key)
+
+      errors << { pointer: "/#{key}", detail: 'is not a known field' }
+    end
+
+    errors.concat(org_name_errors(attrs['name']))
+    errors << { pointer: '/unit_type', detail: 'is required' } if attrs['unit_type'].to_s.empty?
+    errors
+  end
+
+  # A patch may rename and nothing else.
+  #
+  # Compared against the ORIGINAL rendering rather than by key presence: render
+  # emits every member including parent_id, so a merged document always has the
+  # key and only a changed VALUE means the client tried to write it. Getting
+  # this wrong let a parent_id through, which would have made PATCH a second
+  # writer of the cache the whole design depends on being single-writer.
+  def validate_org_unit_patch(merged, unit)
+    original = render_org_unit(unit)
+    errors = []
+
+    merged.each do |key, value|
+      next if ORG_UNIT_PATCHABLE.include?(key)
+      next if original.key?(key) && original[key] == value
+
+      detail = original.key?(key) ? 'is not writable; structure changes go through the move route' : 'is not a known field'
+      errors << { pointer: "/#{key}", detail: detail }
+    end
+
+    errors.concat(org_name_errors(merged['name']))
+    errors
+  end
+
+  def org_name_errors(name)
+    return [{ pointer: '/name', detail: 'is required' }] if name.nil?
+    return [{ pointer: '/name', detail: 'must be a string' }] unless name.is_a?(String)
+    return [] if name.strip.length.between?(1, 200)
+
+    [{ pointer: '/name', detail: 'must be 1 to 200 characters after trimming whitespace' }]
+  end
+
+  def parse_date!(value, pointer)
+    return nil if value.nil?
+
+    Date.iso8601(value.to_s)
+  rescue ArgumentError, TypeError
+    validation_problem!([{ pointer: pointer, detail: 'must be a date as YYYY-MM-DD' }])
+  end
 
   def status_index
     Store.list_clinic_statuses(include_retired: true).to_h { |s| [s[:code], s] }
@@ -506,6 +640,171 @@ class API < Roda
         # that helps, and keeps every intermediary out.
         response['cache-control'] = 'private, max-age=300'
         body
+      end
+
+      # -----------------------------------------------------------------------
+      # The organization tree
+      #
+      # Flat with filters rather than nested resources, matching the rest of
+      # this API: /v1/org-units?parent= reads better than /v1/areas/{id}/markets
+      # and does not have to change when a level is added. `subtree` is the
+      # filter that matters -- it is the same prefix scan scoped authorization
+      # will use, so it is built and proven here first.
+      # -----------------------------------------------------------------------
+      r.get 'org-unit-types' do
+        require_capability!(:can_read_org_units)
+
+        body = JSON.generate({ 'data' => Org.types(include_retired: r.params['include_retired'] == 'true')
+                                             .map { |type| render_org_type(type) } })
+        etag = Conditional.static_etag(body)
+        enforce_preconditions!(current_etag: etag, safe_method: true)
+
+        response['etag'] = etag
+        # `private`, not `public`: this requires a session, and a shared cache
+        # holding one user's answer to serve another is the shape of the bug.
+        response['cache-control'] = 'private, max-age=300'
+        body
+      end
+
+      r.on 'org-units' do
+        require_authentication!
+
+        r.on String do |id|
+          unit = Org.find(id)
+          etag = unit && Conditional.clinic_etag(unit[:version])
+
+          # Why a clinic moved is a question about a clinic, and where a unit
+          # has sat is a question about the unit. Both are answered by the same
+          # table; this is the unit's half.
+          r.get 'placements' do
+            require_capability!(:can_read_org_units)
+            problem!(:not_found, detail: "No org unit with id #{id}.") unless unit
+
+            json!(200, { 'data' => Org.placements(id, include_superseded: r.params['include_superseded'] == 'true')
+                                      .map { |placement| render_placement(placement) } })
+          end
+
+          # A move is its own route, not a field on an update. It changes who
+          # can see what once scoping lands, which is a different kind of act
+          # from renaming a unit, and it is the only writer of parent_id.
+          r.post 'move' do
+            require_capability!(:can_manage_org_units)
+            problem!(:not_found, detail: "No org unit with id #{id}.") unless unit
+            enforce_preconditions!(current_etag: etag, require_if_match: true)
+
+            _raw, parsed = parse_body!(JSON_TYPE)
+            effective_from = parse_date!(parsed['effective_from'], '/effective_from') || Date.today
+
+            moved = with_org_errors do
+              Org.move!(id, parsed['parent_id'], effective_from: effective_from,
+                            recorded_by: current_user[:id])
+            end
+
+            response['etag'] = Conditional.clinic_etag(moved[:version])
+            json!(200, render_org_unit(moved))
+          end
+
+          r.get true do
+            require_capability!(:can_read_org_units)
+            problem!(:not_found, detail: "No org unit with id #{id}.") unless unit
+
+            enforce_preconditions!(current_etag: etag, safe_method: true)
+            response['etag'] = etag
+            json!(200, render_org_unit(unit))
+          end
+
+          # Renaming only. Structure moves through the move route above, so this
+          # cannot be the second writer of parent_id.
+          r.patch true do
+            require_capability!(:can_manage_org_units)
+            problem!(:not_found, detail: "No org unit with id #{id}.") unless unit
+            enforce_preconditions!(current_etag: etag, require_if_match: true)
+
+            _raw, patch = parse_body!(PATCH_TYPE)
+            merged = Clinic.merge_patch(render_org_unit(unit), patch)
+            errors = validate_org_unit_patch(merged, unit)
+            validation_problem!(errors) unless errors.empty?
+
+            updated = with_org_errors { Org.rename!(id, name: merged['name'], code: merged['code']) }
+            response['etag'] = Conditional.clinic_etag(updated[:version])
+            json!(200, render_org_unit(updated))
+          end
+
+          # Retirement, not deletion. A unit that has held clinics has to stay
+          # resolvable or their history stops making sense.
+          r.delete true do
+            require_capability!(:can_manage_org_units)
+            problem!(:not_found, detail: "No org unit with id #{id}.") unless unit
+            enforce_preconditions!(current_etag: etag, require_if_match: true)
+
+            if Org.children(id).any?
+              problem!(:validation_error, detail: 'Retire or move the units under this one first.')
+            end
+
+            with_org_errors { Org.retire!(id) }
+            response.status = 204
+            response.headers.delete('content-type')
+            ''
+          end
+
+          not_found_if_deeper!(r)
+          method_not_allowed!(%w[GET PATCH DELETE])
+        end
+
+        r.get true do
+          require_capability!(:can_read_org_units)
+
+          include_retired = r.params['include_retired'] == 'true'
+
+          units =
+            if (subtree_of = r.params['subtree'])
+              Org.subtree(subtree_of, include_retired: include_retired)
+            elsif (parent = r.params['parent'])
+              Org.children(parent, include_retired: include_retired)
+            else
+              Org.all(include_retired: include_retired)
+            end
+
+          if (type = r.params['type'])
+            unless Org.types(include_retired: true).any? { |t| t[:code] == type }
+              problem!(:invalid_parameter, detail: "type must be a known org unit type. See #{BASE_URL}/#{API_VERSION}/org-unit-types.")
+            end
+            units = units.select { |unit| unit[:unit_type] == type }
+          end
+
+          etag = Conditional.collection_etag(units)
+          enforce_preconditions!(current_etag: etag, safe_method: true)
+
+          # The whole tree is tens of rows, not thousands, so it is returned
+          # whole and in tree order rather than paginated. A client rendering a
+          # tree needs all of it anyway, and half a tree is not a useful page.
+          response['etag'] = etag
+          json!(200, { 'data' => units.map { |unit| render_org_unit(unit) } })
+        end
+
+        r.post true do
+          require_capability!(:can_manage_org_units)
+          raw, parsed = parse_body!(JSON_TYPE)
+
+          with_idempotency(raw) do
+            errors = validate_org_unit(parsed)
+            validation_problem!(errors) unless errors.empty?
+
+            created = with_org_errors do
+              Org.create!(unit_type: parsed['unit_type'], name: parsed['name'],
+                          parent_id: parsed['parent_id'], code: parsed['code'],
+                          effective_from: parse_date!(parsed['effective_from'], '/effective_from') || Date.today,
+                          recorded_by: current_user[:id])
+            end
+
+            response['location'] = url_for("/#{API_VERSION}/org-units/#{created[:id]}")
+            response['etag'] = Conditional.clinic_etag(created[:version])
+            json!(201, render_org_unit(created))
+          end
+        end
+
+        not_found_if_deeper!(r)
+        method_not_allowed!(%w[GET POST])
       end
 
       r.on 'clinics' do

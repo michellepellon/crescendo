@@ -45,6 +45,11 @@ module Problem
     # RFC 9110 15.5.4. "We know who you are and the answer is still no."
     forbidden: [403, 'You do not have permission to do that.'],
 
+    # Two writers touched the same rows inside overlapping transactions. Unlike
+    # a failed precondition, nobody predicted this and retrying is reasonable,
+    # so it gets its own type rather than being folded into 412.
+    conflict: [409, 'The request conflicted with a concurrent change.'],
+
     not_found: [404, 'Not Found'],
     method_not_allowed: [405, 'Method Not Allowed'],
     precondition_required: [428, 'If-Match required.'],

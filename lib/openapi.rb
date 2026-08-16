@@ -1,5 +1,5 @@
 # ABOUTME: Generates the OpenAPI 3.1 description and the RFC 9264 linkset served at /.well-known/api-catalog.
-# ABOUTME: Fields come from Store and Clinic, errors from Problem, so the description cannot drift from the code.
+# ABOUTME: Fields come from Store, Clinic and Org, errors from Problem, so the description cannot drift from the code.
 
 # frozen_string_literal: true
 
@@ -8,6 +8,7 @@ require 'json'
 require_relative 'clinic'
 require_relative 'idempotency'
 require_relative 'identity'
+require_relative 'org'
 require_relative 'password'
 require_relative 'problem'
 require_relative 'store'
@@ -18,9 +19,11 @@ require_relative 'store'
 # two diverge the first week someone is in a hurry. Everything here that *can*
 # be read off the code is read off the code: the field list comes from
 # Store::CLINIC_COLUMNS, the writable subset and every pattern and bound come
-# from Clinic, and the error catalogue comes from Problem::TYPES. What remains
-# hand-written is prose -- summaries, descriptions, the reasons behind a header
-# -- which is the part that has no machine-readable source.
+# from Clinic, the organization field lists come from Org::UNIT_COLUMNS,
+# Org::TYPE_COLUMNS and Org::PLACEMENT_COLUMNS, and the error catalogue comes
+# from Problem::TYPES. What remains hand-written is prose -- summaries,
+# descriptions, the reasons behind a header -- which is the part that has no
+# machine-readable source.
 #
 # The routes themselves are the one thing Roda cannot be asked for: it compiles
 # its routing into a block and keeps no table. That gap is closed from the other
@@ -42,6 +45,33 @@ module OpenAPI
     name status capacity time_zone
     addr_line1 addr_locality addr_region addr_postal_code phone
   ].freeze
+
+  # The org unit columns a client never sends. Subtracted from Org::UNIT_COLUMNS
+  # rather than listed positively, so a column added to the tree lands in the
+  # input document unless somebody decides otherwise -- the loud direction.
+  #
+  # `path` and `depth` are here because they are a derived cache of
+  # org_placements with exactly one writer, and `is_root` because rootness is a
+  # property of the type rather than a claim a client gets to make.
+  ORG_UNIT_SERVER_OWNED = %i[id path depth is_root retired_at created_at updated_at version].freeze
+
+  # The two structural members. Settable at creation, and after that only by
+  # POST /org-units/{id}/move, which is what keeps parent_id single-writer.
+  # Subtracting them from the input set is how the merge patch document is
+  # derived rather than retyped.
+  ORG_UNIT_STRUCTURAL = %i[unit_type parent_id].freeze
+
+  # The members validate_org_unit in api.rb reports as 'is required'. As with
+  # WRITE_REQUIRED there is no constant to read this off, so it is stated here
+  # and left to the drift suite to keep honest. parent_id is deliberately absent:
+  # whether a unit needs one is org_unit_types.requires_parent, which is data.
+  ORG_UNIT_WRITE_REQUIRED = %i[unit_type name].freeze
+
+  # A placement's opening date travels with the create and the move bodies even
+  # though it is not a column of org_units, because the placement and the unit
+  # are written in one transaction and a client that could not date the opening
+  # placement would have to accept "today" for a move entered after the fact.
+  ORG_PLACEMENT_INPUT = %i[effective_from].freeze
 
   module_function
 
@@ -311,8 +341,322 @@ module OpenAPI
     }
   end
 
+  # The organization tree.
+  #
+  # Three registries because there are three shapes and one of them is not a
+  # cache of the others: org_placements is the record of where a subject sat and
+  # when, and org_units.parent_id, .path and .depth are derived from it. The
+  # prose below is where that distinction is explained to a client, since
+  # nothing in the field list says which of two columns is the source.
+  def org_unit_fields
+    {
+      id: {
+        nullable: false,
+        schema: {
+          'type' => 'string', 'format' => 'uuid', 'readOnly' => true,
+          'description' => 'Server-assigned UUIDv7. It is also the segment this unit contributes to its ' \
+                           'own path and to every descendant\'s.'
+        }
+      },
+      unit_type: {
+        nullable: false,
+        schema: {
+          'type' => 'string',
+          'description' => 'A code from /v1/org-unit-types. Reference data rather than an enum in this ' \
+                           'document, because the set of levels is data: an operator that grows a Region ' \
+                           'tier between Area and Market adds a row, not a release. The type fixes the ' \
+                           'unit\'s depth, so it is chosen at creation and never changes afterwards -- a ' \
+                           'unit at a different level is a different unit.'
+        }
+      },
+      name: {
+        nullable: false,
+        schema: {
+          'type' => 'string', 'minLength' => 1, 'maxLength' => 200,
+          'description' => 'Display name, measured after trimming. Unique among live siblings: two markets ' \
+                           'under one area may not share a name, but a retired one releases its name back.'
+        }
+      },
+      code: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'minLength' => 1,
+          'description' => 'The operator\'s own short identifier for this unit, if it has one. Opaque here ' \
+                           'and never used to resolve a unit; ids do that.'
+        }
+      },
+      parent_id: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'uuid',
+          'description' => 'The unit directly above this one, and null on the single root. Set at ' \
+                           'creation, and after that written by exactly one route: ' \
+                           'POST /v1/org-units/{id}/move. A patch that tries to change it is answered 422 ' \
+                           'rather than applied, because a second writer of this member is a second writer ' \
+                           'of the derived path cache.'
+        }
+      },
+      path: {
+        nullable: false,
+        schema: {
+          'type' => 'string', 'readOnly' => true,
+          'example' => "#{Org::SEPARATOR}019203ff-0000-7000-8000-000000000001#{Org::SEPARATOR}" \
+                       "019203ff-0000-7000-8000-000000000002#{Org::SEPARATOR}",
+          'description' => 'The ancestor chain as ids, root first, with a leading and a trailing ' \
+                           "\"#{Org::SEPARATOR}\". Ids and not names, so renaming a unit does not " \
+                           'invalidate the path of everything beneath it; both delimiters, so a prefix ' \
+                           'match cannot run one id into the next. To render a breadcrumb, split on the ' \
+                           'delimiter and resolve the ids against the collection.' \
+                           "\n\n" \
+                           'It answers "now", not "then". A path is a current-state artifact: each edge ' \
+                           'in the chain has its own validity interval, so the chain that was valid on ' \
+                           'some past date is the composition of the edges valid on it, and no single ' \
+                           'stored string can hold that. Historical questions go to ' \
+                           '/v1/org-units/{id}/placements.'
+        }
+      },
+      depth: {
+        nullable: false,
+        schema: {
+          'type' => 'integer', 'minimum' => 0, 'readOnly' => true,
+          'description' => 'How far below the root this unit sits, taken from its type rather than from ' \
+                           'where it happens to hang. That is why a move never changes any depth, its ' \
+                           'own or a descendant\'s -- only the leading segment of a path.'
+        }
+      },
+      is_root: {
+        nullable: false,
+        schema: {
+          'type' => 'boolean', 'readOnly' => true,
+          'description' => 'True on the single unit at depth 0 and false everywhere else. There is exactly ' \
+                           'one, and it is the only unit whose parent_id is null.'
+        }
+      },
+      retired_at: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'date-time',
+          'description' => 'Set when the unit was retired by DELETE. Retirement is not deletion: a unit ' \
+                           'that has held clinics stays readable so their history keeps resolving, and a ' \
+                           'retired unit is omitted from the collection unless include_retired=true.'
+        }
+      },
+      created_at: {
+        nullable: false,
+        schema: { 'type' => 'string', 'format' => 'date-time', 'readOnly' => true,
+                  'description' => 'UTC, second precision.' }
+      },
+      updated_at: {
+        nullable: false,
+        schema: {
+          'type' => 'string', 'format' => 'date-time', 'readOnly' => true,
+          'description' => 'UTC, second precision. A move touches this on the unit that moved; a ' \
+                           'descendant\'s path is rewritten in the same transaction, so its timestamp ' \
+                           'moves too.'
+        }
+      },
+      version: {
+        nullable: false,
+        schema: {
+          'type' => 'integer', 'minimum' => 1, 'readOnly' => true,
+          'description' => 'Optimistic concurrency token, incremented by every write. It is also the ' \
+                           'entity tag: the ETag of a unit is this number in quotes.'
+        }
+      }
+    }
+  end
+
+  def org_type_fields
+    {
+      code: {
+        nullable: false,
+        schema: {
+          'type' => 'string', 'pattern' => '^[a-z][a-z_]{1,30}$',
+          'description' => 'The value that goes in a unit\'s unit_type member.'
+        }
+      },
+      label: {
+        nullable: false,
+        schema: { 'type' => 'string', 'minLength' => 1, 'description' => 'Human-readable name, for pickers and reports.' }
+      },
+      description: {
+        nullable: true,
+        schema: { 'type' => 'string', 'description' => 'What this level of the organization is, in one sentence.' }
+      },
+      display_order: {
+        nullable: false,
+        schema: {
+          'type' => 'integer', 'minimum' => 0,
+          'description' => 'Presentation order, which is also tree order for a picker: shallower types ' \
+                           'sort first.'
+        }
+      },
+      depth: {
+        nullable: false,
+        schema: {
+          'type' => 'integer', 'minimum' => 0,
+          'description' => 'The level every unit of this type sits at. Depth is a property of the type, ' \
+                           'never of the placement, which is the invariant that makes a move cheap.'
+        }
+      },
+      is_root: {
+        nullable: false,
+        schema: {
+          'type' => 'boolean',
+          'description' => 'True on exactly one type, the one at depth 0. A unit of this type takes no ' \
+                           'parent and there may be only one of it.'
+        }
+      },
+      requires_parent: {
+        nullable: false,
+        schema: {
+          'type' => 'boolean',
+          'description' => 'When true, creating a unit of this type without parent_id is a 422. True for ' \
+                           'every type except the root, and expressed as data rather than as a schema ' \
+                           'rule so that a new level needs no client release.'
+        }
+      },
+      can_contain_units: {
+        nullable: false,
+        schema: { 'type' => 'boolean', 'description' => 'May units hang directly under a unit of this type?' }
+      },
+      can_contain_clinics: {
+        nullable: false,
+        schema: {
+          'type' => 'boolean',
+          'description' => 'May clinics hang directly under a unit of this type? Ask this collection ' \
+                           'rather than hardcoding "market": which level holds clinics is data, and it ' \
+                           'moves the day a level is added.'
+        }
+      },
+      allows_leader: {
+        nullable: false,
+        schema: {
+          'type' => 'boolean',
+          'description' => 'May a unit of this type carry a leader? Nothing in this API reads it yet. It ' \
+                           'is described because it is served, and it is served because the reference ' \
+                           'table\'s shape is expensive to change once units point at it.'
+        }
+      },
+      counts_toward_rollup: {
+        nullable: false,
+        schema: { 'type' => 'boolean', 'description' => 'Does this level appear as a grouping in rolled-up reporting?' }
+      },
+      is_scope_assignable: {
+        nullable: false,
+        schema: {
+          'type' => 'boolean',
+          'description' => 'May a user\'s access be scoped to a unit of this type? Scoped authorization ' \
+                           'reads this; until it lands, nothing does.'
+        }
+      },
+      retired_at: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'date-time',
+          'description' => 'Set when the type was soft-retired. Units already carrying it stay readable ' \
+                           'and renderable, but it may not be newly assigned. Retired types are omitted ' \
+                           'from this collection unless include_retired=true.'
+        }
+      }
+    }
+  end
+
+  def org_placement_fields
+    {
+      id: {
+        nullable: false,
+        schema: { 'type' => 'string', 'format' => 'uuid', 'readOnly' => true,
+                  'description' => 'Server-assigned UUIDv7 for this assertion.' }
+      },
+      subject_kind: {
+        nullable: false,
+        schema: {
+          'type' => 'string', 'example' => 'org_unit',
+          'description' => 'What kind of thing was placed. Every placement reached through this route is ' \
+                           'an org_unit; the same record also carries clinic placements, which are read ' \
+                           'through the clinic rather than through its parent.'
+        }
+      },
+      subject_id: {
+        nullable: false,
+        schema: { 'type' => 'string', 'format' => 'uuid',
+                  'description' => 'The unit this assertion is about, which is the {id} in the request.' }
+      },
+      parent_id: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'uuid',
+          'description' => 'The unit the subject sat under for this interval. Null only on the root\'s own ' \
+                           'placement, which exists so that the root is not a special case everywhere else.'
+        }
+      },
+      effective_from: {
+        nullable: false,
+        schema: {
+          'type' => 'string', 'format' => 'date',
+          'description' => 'The day this placement began, inclusive. A date and not a timestamp: a unit ' \
+                           'moves on a day, and pretending otherwise invents a time zone question with no ' \
+                           'correct answer.'
+        }
+      },
+      effective_to: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'date',
+          'description' => 'The day this placement ended, EXCLUSIVE, or null while it is still open. The ' \
+                           'interval is half-open, [effective_from, effective_to), so a move dated the ' \
+                           '1st closes the previous placement at the 1st and the 1st itself belongs to ' \
+                           'the newer one. No date is ever covered twice, and asking "where did this sit ' \
+                           'on date d" is one predicate with no boundary special case.'
+        }
+      },
+      recorded_at: {
+        nullable: false,
+        schema: {
+          'type' => 'string', 'format' => 'date-time', 'readOnly' => true,
+          'description' => 'When the assertion was recorded, as opposed to when it took effect. The two ' \
+                           'differ whenever a move is entered after the fact, which is the normal case.'
+        }
+      },
+      recorded_by: {
+        nullable: true,
+        schema: { 'type' => 'string', 'format' => 'uuid', 'readOnly' => true,
+                  'description' => 'The user who recorded it, when the request carried a session.' }
+      },
+      superseded_at: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'date-time',
+          'description' => 'Set when a correction withdrew this assertion. Null means it still stands. ' \
+                           'Corrections are append-with-tombstone rather than edits, so the record keeps ' \
+                           'both what was believed and what it was corrected to.'
+        }
+      },
+      superseded_by: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'uuid',
+          'description' => 'The id of the placement that replaced this one. Always present when ' \
+                           'superseded_at is.'
+        }
+      },
+      note: {
+        nullable: true,
+        schema: {
+          'type' => 'string',
+          'description' => 'Why the correction was made. Required on a correction, because a correction ' \
+                           'nobody can explain later is barely better than an overwrite.'
+        }
+      }
+    }
+  end
+
   CLINIC_FIELDS = clinic_fields.freeze
   STATUS_FIELDS = status_fields.freeze
+  ORG_UNIT_FIELDS = org_unit_fields.freeze
+  ORG_TYPE_FIELDS = org_type_fields.freeze
+  ORG_PLACEMENT_FIELDS = org_placement_fields.freeze
 
   # A column with no descriptor is a field a client can see and cannot
   # understand. Raising is the point.
@@ -407,6 +751,123 @@ module OpenAPI
                        'from this collection rather than hardcoding the codes shipped today.',
       'required' => (Store::STATUS_COLUMNS - %i[description retired_at]).map(&:to_s),
       'properties' => properties_for(Store::STATUS_COLUMNS, STATUS_FIELDS)
+    }
+  end
+
+  # ---------------------------------------------------------------------------
+  # The organization tree
+  # ---------------------------------------------------------------------------
+
+  def org_unit_schema
+    {
+      'type' => 'object',
+      'description' => 'A unit of the organization tree -- an Organization, an Area, a Market, or whatever ' \
+                       'levels /v1/org-unit-types currently lists. Every member is always present; an ' \
+                       'unset optional member is null rather than absent.' \
+                       "\n\n" \
+                       'parent_id, path and depth are a derived cache of the unit\'s currently-open ' \
+                       'placement. They exist so that "everything under this unit" is a prefix scan on ' \
+                       'path rather than a recursive walk, which is the predicate scoped authorization ' \
+                       'will put on every list query. They describe where the unit sits today; where it ' \
+                       'sat before is a question for /v1/org-units/{id}/placements.',
+      'required' => Org::UNIT_COLUMNS.map(&:to_s),
+      'properties' => properties_for(Org::UNIT_COLUMNS, ORG_UNIT_FIELDS)
+    }
+  end
+
+  # The create body: the unit columns a client owns, plus the placement's own
+  # opening date, which belongs to the record the cache is derived from rather
+  # than to the unit.
+  def org_unit_input_schema
+    {
+      'type' => 'object',
+      'description' => 'The unit to create. It is the stored representation minus the members the server ' \
+                       "owns (#{ORG_UNIT_SERVER_OWNED.join(', ')}), plus effective_from, which dates the " \
+                       'opening placement rather than the row.' \
+                       "\n\n" \
+                       'Whether parent_id is required is not a fact about this schema: it is ' \
+                       'requires_parent on the chosen type. The root type refuses a parent and every ' \
+                       'other type demands one, and both are answered 422. The parent must also sit ' \
+                       'exactly one level above the new unit\'s type, which is the only structural ' \
+                       'mistake a create can make, because depth comes from the type.',
+      'required' => ORG_UNIT_WRITE_REQUIRED.map(&:to_s),
+      'additionalProperties' => false,
+      'properties' => properties_for(Org::UNIT_COLUMNS - ORG_UNIT_SERVER_OWNED, ORG_UNIT_FIELDS)
+                      .merge(properties_for(ORG_PLACEMENT_INPUT, ORG_PLACEMENT_FIELDS))
+    }
+  end
+
+  # Rename only. The structural members are subtracted rather than omitted by
+  # hand, so a member that becomes structural later cannot be left patchable by
+  # forgetting to delete it from a list.
+  def org_unit_merge_patch_schema
+    patchable = Org::UNIT_COLUMNS - ORG_UNIT_SERVER_OWNED - ORG_UNIT_STRUCTURAL
+
+    {
+      'type' => 'object',
+      'description' => 'An RFC 7396 merge patch over an org unit, and a deliberately narrow one: it can ' \
+                       "change #{patchable.join(' and ')} and nothing else. Sending unit_type or " \
+                       'parent_id is answered 422, not applied.' \
+                       "\n\n" \
+                       'That is not tidiness. parent_id has exactly one writer -- ' \
+                       'POST /v1/org-units/{id}/move -- and that is what makes the derived path cache ' \
+                       'defensible: one route rewrites the placement, the unit and every descendant\'s ' \
+                       'path prefix in a single transaction. A second writer here would be a second way ' \
+                       'for the cache and its source to part company. A move is also a different act ' \
+                       'from a rename: it changes who can see what once scoping lands, and it is dated, ' \
+                       'while a rename is neither.' \
+                       "\n\n" \
+                       'A member set to null is deleted, which then has to survive validation -- null on ' \
+                       'name is a 422, not a no-op.',
+      'additionalProperties' => false,
+      'properties' => properties_for(patchable, ORG_UNIT_FIELDS).transform_values { |schema| nullable(schema) }
+    }
+  end
+
+  def org_unit_move_schema
+    {
+      'type' => 'object',
+      'description' => 'Where a unit moves to, and from when. The new parent must sit exactly one level ' \
+                       'above the unit\'s type; since depth comes from the type, no depth changes, ' \
+                       'neither the unit\'s nor any descendant\'s -- only the leading segment of their ' \
+                       'paths.',
+      'required' => %w[parent_id],
+      'additionalProperties' => false,
+      'properties' => properties_for(%i[parent_id], ORG_UNIT_FIELDS)
+                      .merge(properties_for(ORG_PLACEMENT_INPUT, ORG_PLACEMENT_FIELDS))
+    }
+  end
+
+  def org_unit_type_schema
+    {
+      'type' => 'object',
+      'description' => 'One level of the organization tree. This is reference data: the set of levels is ' \
+                       'rows rather than schema, so an operator that grows a Region tier between Area and ' \
+                       'Market adds one here and no client ships. Render your level picker, and every ' \
+                       'question of the form "may this hold clinics", from this collection.',
+      'required' => Org::TYPE_COLUMNS.map(&:to_s),
+      'properties' => properties_for(Org::TYPE_COLUMNS, ORG_TYPE_FIELDS)
+    }
+  end
+
+  def org_placement_schema
+    {
+      'type' => 'object',
+      'description' => 'One assertion that a subject sat under a parent over an interval. Placements are ' \
+                       'the record; a unit\'s parent_id, path and depth are a cache of the currently-open ' \
+                       'one, and when the two disagree the placement is right.' \
+                       "\n\n" \
+                       'The interval is half-open, [effective_from, effective_to), so consecutive ' \
+                       'placements share a boundary date without both being current on it: the boundary ' \
+                       'belongs to the newer one.' \
+                       "\n\n" \
+                       'A placement is never edited. A correction stamps superseded_at on the assertion ' \
+                       'it withdraws, names its replacement in superseded_by, and says why in note, so ' \
+                       'the history keeps both what was believed and what it was corrected to. Withdrawn ' \
+                       'assertions are hidden unless include_superseded=true, because the ordinary ' \
+                       'question is "where has this unit sat" and not "what did we once think".',
+      'required' => Org::PLACEMENT_COLUMNS.map(&:to_s),
+      'properties' => properties_for(Org::PLACEMENT_COLUMNS, ORG_PLACEMENT_FIELDS)
     }
   end
 
@@ -626,10 +1087,60 @@ module OpenAPI
                          'them; a client rendering a picker does not.',
         'schema' => { 'type' => 'boolean', 'default' => false }
       },
+      'OrgUnitId' => {
+        'name' => 'id', 'in' => 'path', 'required' => true,
+        'description' => 'The unit\'s UUIDv7, as returned in `id` or in the Location header of a POST. It ' \
+                         'is also the segment this unit contributes to a path, so an id read out of a ' \
+                         'path is a usable one.',
+        'schema' => { 'type' => 'string', 'format' => 'uuid' }
+      },
+      'OrgParentFilter' => {
+        'name' => 'parent', 'in' => 'query', 'required' => false,
+        'description' => 'Return only the direct children of this unit, ordered by name. One level, not ' \
+                         'the whole subtree -- that is `subtree`. An id that matches nothing yields an ' \
+                         'empty collection rather than a 404: the filter narrows a collection that ' \
+                         'exists, and no unit was addressed.',
+        'schema' => { 'type' => 'string', 'format' => 'uuid' }
+      },
+      'OrgSubtreeFilter' => {
+        'name' => 'subtree', 'in' => 'query', 'required' => false,
+        'description' => 'Return this unit and everything beneath it, in tree order. Implemented as a ' \
+                         'prefix scan on path, which is exactly the predicate scoped authorization will ' \
+                         'put on every list query, so it is the filter to build against. The unit itself ' \
+                         'is included, because someone scoped to a market can see the market. Takes ' \
+                         'precedence over `parent` when both are sent.',
+        'schema' => { 'type' => 'string', 'format' => 'uuid' }
+      },
+      'OrgTypeFilter' => {
+        'name' => 'type', 'in' => 'query', 'required' => false,
+        'description' => "Keep only units of one type. Must be a code from /#{api_version}/org-unit-types; " \
+                         'an unknown one is a 400 rather than an empty collection, so a typo surfaces now. ' \
+                         'Applied after `parent` or `subtree`, so it filters that selection rather than ' \
+                         'replacing it -- which means a type filter over a subtree can return a set with ' \
+                         'gaps in the chain between its members.',
+        'schema' => { 'type' => 'string' }
+      },
+      'IncludeRetiredOrgUnits' => {
+        'name' => 'include_retired', 'in' => 'query', 'required' => false,
+        'description' => 'Include retired units. A client resolving the path of a historical placement ' \
+                         'needs them, because retirement is not deletion and the ids in an old path still ' \
+                         'have to resolve; a client rendering the live tree does not.',
+        'schema' => { 'type' => 'boolean', 'default' => false }
+      },
+      'IncludeSuperseded' => {
+        'name' => 'include_superseded', 'in' => 'query', 'required' => false,
+        'description' => 'Include placements a later correction withdrew. Off by default because the ' \
+                         'ordinary question is "where has this unit sat", and a tombstoned assertion is ' \
+                         'an answer to "what did we once think". Turn it on to audit a correction: the ' \
+                         'withdrawn row carries superseded_at, the id of its replacement, and the note ' \
+                         'saying why.',
+        'schema' => { 'type' => 'boolean', 'default' => false }
+      },
       'IfMatchRequired' => {
         'name' => 'If-Match', 'in' => 'header', 'required' => true,
-        'description' => 'The ETag from a GET of this clinic. Required, not optional: an unconditional ' \
-                         'write on a resource two coordinators edit is a lost update by construction, ' \
+        'description' => 'The ETag from a GET of the resource being written. Required, not optional: an ' \
+                         'unconditional write on a resource two coordinators edit is a lost update by ' \
+                         'construction, ' \
                          'and a request without this header is answered 428. ' \
                          'RFC 9110 13.1.1 defines If-Match using the STRONG comparison function, under ' \
                          'which a weak validator never matches -- not even itself -- so this API emits ' \
@@ -656,7 +1167,7 @@ module OpenAPI
         'description' => 'An opaque client-generated key, at most ' \
                          "#{Idempotency::MAX_KEY_LENGTH} characters, that makes this POST safe to " \
                          'retry: a repeat with the same key and the same body is answered with the ' \
-                         'stored response instead of creating a second clinic. The record is kept for ' \
+                         'stored response instead of creating a second resource. The record is kept for ' \
                          "#{Idempotency::TTL_SECONDS} seconds. Reusing a key with a different body is " \
                          'answered 422, and retrying while the original is still in flight is answered ' \
                          '409. ' \
@@ -673,15 +1184,15 @@ module OpenAPI
   def header_components
     {
       'ETag' => {
-        'description' => 'A strong entity tag for this representation. For a clinic it is the `version` ' \
-                         'member in quotes, so it changes on exactly the writes that change the ' \
-                         'resource; for a collection or a static document it is a digest. Never weak: ' \
+        'description' => 'A strong entity tag for this representation. For a clinic or an org unit it is ' \
+                         'the `version` member in quotes, so it changes on exactly the writes that change ' \
+                         'the resource; for a collection or a static document it is a digest. Never weak: ' \
                          'If-Match requires strong comparison, and an API that served weak tags while ' \
                          'requiring If-Match would fail every write.',
         'schema' => { 'type' => 'string', 'example' => '"7"' }
       },
       'Location' => {
-        'description' => 'Absolute URL of the created clinic. Built from the configured base URL rather ' \
+        'description' => 'Absolute URL of the created resource. Built from the configured base URL rather ' \
                          'than from request headers, so a spoofed Host cannot make the API advertise ' \
                          'someone else\'s URL.',
         'schema' => { 'type' => 'string', 'format' => 'uri' }
@@ -774,6 +1285,27 @@ module OpenAPI
         'ClinicStatusCollection' => collection_schema(
           '#/components/schemas/ClinicStatus',
           'Every clinic status, in display_order.'
+        ),
+        'OrgUnit' => org_unit_schema,
+        'OrgUnitInput' => org_unit_input_schema,
+        'OrgUnitMergePatch' => org_unit_merge_patch_schema,
+        'OrgUnitMove' => org_unit_move_schema,
+        'OrgUnitType' => org_unit_type_schema,
+        'OrgPlacement' => org_placement_schema,
+        'OrgUnitCollection' => collection_schema(
+          '#/components/schemas/OrgUnit',
+          'Units in tree order -- each one directly after its parent and before its siblings\' subtrees, ' \
+          'which is the order anything rendering a tree wants. Not a page: there are no pagination links ' \
+          'and no cursor, because the whole tree is tens of rows and half a tree is not a useful page.'
+        ),
+        'OrgUnitTypeCollection' => collection_schema(
+          '#/components/schemas/OrgUnitType',
+          'Every org unit type, in display_order, which is also shallowest first.'
+        ),
+        'OrgPlacementCollection' => collection_schema(
+          '#/components/schemas/OrgPlacement',
+          'One unit\'s placement history, oldest first, ordered by effective_from and then by when each ' \
+          'assertion was recorded.'
         ),
         'Credentials' => credentials_schema,
         'CurrentUser' => current_user_schema,
@@ -1045,7 +1577,343 @@ module OpenAPI
               headers: etag_header
             ),
             '304' => not_modified_response
-          }.merge(problem_responses(base_url, %i[precondition_failed internal_error]))
+          }.merge(problem_responses(base_url, ORG_READ_ERRORS + %i[precondition_failed]))
+        }
+      },
+
+      "/#{api_version}/org-unit-types" => {
+        'summary' => 'Organization level reference data.',
+        'get' => {
+          'operationId' => 'listOrgUnitTypes',
+          'tags' => ['Organization'],
+          'summary' => 'List the levels the organization tree can have.',
+          'description' => 'The set of levels is data, not schema. An operator that grows a Region tier ' \
+                           'between Area and Market adds a row here; it does not get a migration, a new ' \
+                           'collection, or a client release. Read this before you hardcode "market" ' \
+                           'anywhere -- can_contain_clinics is what actually answers "which level do ' \
+                           'clinics hang off", and depth is what fixes where a unit of a type sits. ' \
+                           'Cacheable for five minutes and revalidated, and `private` rather than ' \
+                           '`public` because the endpoint requires a session: a shared cache holding one ' \
+                           'user\'s answer to serve another is the whole shape of the bug.',
+          'parameters' => [
+            { '$ref' => '#/components/parameters/IncludeRetired' },
+            { '$ref' => '#/components/parameters/IfNoneMatch' },
+            { '$ref' => '#/components/parameters/IfMatchOptional' }
+          ],
+          'responses' => {
+            '200' => json_response(
+              '200 -- every type, in display_order.',
+              { '$ref' => '#/components/schemas/OrgUnitTypeCollection' },
+              headers: etag_header
+            ),
+            '304' => not_modified_response
+          }.merge(problem_responses(base_url, ORG_READ_ERRORS + %i[precondition_failed]))
+        }
+      }
+    }
+  end
+
+  # ---------------------------------------------------------------------------
+  # The organization tree
+  #
+  # Flat with filters rather than nested resources: /v1/org-units?parent= reads
+  # better than /v1/areas/{id}/markets and, more to the point, does not have to
+  # change shape the day a level is added between two others.
+  # ---------------------------------------------------------------------------
+
+  # Every route under /v1 sits behind a session, a capability check and the rate
+  # limiter, so these four are reachable from all of them and are stated once
+  # rather than repeated eight times.
+  ORG_READ_ERRORS = %i[unauthenticated forbidden too_many_requests internal_error].freeze
+
+  # What a request body can be refused for before a handler looks at its
+  # contents. content_too_large is in here because the bound is on the request,
+  # not on the document -- a valid unit is a few hundred bytes, but nothing stops
+  # a client sending more.
+  ORG_BODY_ERRORS = %i[malformed_json unsupported_media_type content_too_large validation_error].freeze
+
+  # A write to an existing unit: the body errors, the conditional-request errors,
+  # and `conflict` for the race Store cannot serialise away. 404 comes first in
+  # the handler, before any precondition is evaluated.
+  ORG_MEMBER_WRITE_ERRORS = (ORG_READ_ERRORS + ORG_BODY_ERRORS +
+                             %i[not_found precondition_failed precondition_required conflict]).freeze
+
+  def org_paths(base_url, api_version)
+    id_param = { '$ref' => '#/components/parameters/OrgUnitId' }
+    if_match = { '$ref' => '#/components/parameters/IfMatchRequired' }
+
+    org_collection_path(base_url, api_version)
+      .merge(org_member_path(base_url, api_version, id_param, if_match))
+      .merge(org_move_path(base_url, api_version, id_param, if_match))
+      .merge(org_placements_path(base_url, api_version, id_param))
+  end
+
+  def org_collection_path(base_url, api_version)
+    {
+      "/#{api_version}/org-units" => {
+        'summary' => 'The organization tree.',
+        'description' => 'Any method other than GET and POST on this path is answered 405, with a problem ' \
+                         'document and an Allow header naming the two that work.',
+        'get' => {
+          'operationId' => 'listOrgUnits',
+          'tags' => ['Organization'],
+          'summary' => 'Read the tree, or a part of it.',
+          'description' => 'Returned whole, in tree order, and NOT paginated. That is a deliberate ' \
+                           'departure from /v1/clinics: an organization is tens of rows rather than ' \
+                           'thousands, a client rendering a tree needs all of it before it can draw any ' \
+                           'of it, and half a tree is not a useful page -- a cursor would hand back a set ' \
+                           'of units whose parents are on the previous page. There is therefore no Link ' \
+                           'header here, no cursor and no limit.' \
+                           "\n\n" \
+                           'Tree order means each unit comes directly after its parent and before its ' \
+                           'siblings\' subtrees, which is what a renderer wants and costs nothing to ' \
+                           'produce -- it is an ordering by path, and a path is the ancestor chain.' \
+                           "\n\n" \
+                           '`subtree` is the filter that matters: it is the same prefix scan that scoped ' \
+                           'authorization will apply to every list query, so a client built against it ' \
+                           'keeps working when scoping lands.',
+          'parameters' => [
+            { '$ref' => '#/components/parameters/OrgParentFilter' },
+            { '$ref' => '#/components/parameters/OrgSubtreeFilter' },
+            { '$ref' => '#/components/parameters/OrgTypeFilter' },
+            { '$ref' => '#/components/parameters/IncludeRetiredOrgUnits' },
+            { '$ref' => '#/components/parameters/IfNoneMatch' },
+            { '$ref' => '#/components/parameters/IfMatchOptional' }
+          ],
+          'responses' => {
+            '200' => json_response(
+              '200 -- the selected units, in tree order.',
+              { '$ref' => '#/components/schemas/OrgUnitCollection' },
+              headers: etag_header
+            ),
+            '304' => not_modified_response
+          }.merge(problem_responses(base_url, ORG_READ_ERRORS + %i[invalid_parameter precondition_failed]))
+        },
+        'post' => {
+          'operationId' => 'createOrgUnit',
+          'tags' => ['Organization'],
+          'summary' => 'Add a unit to the tree.',
+          'description' => 'Creates the unit and its opening placement together, in one transaction. ' \
+                           'There is no way to create one without the other: a unit with no placement ' \
+                           'would be a cache entry with no source, and nothing could repair it later ' \
+                           'because the truth was never recorded.' \
+                           "\n\n" \
+                           'The parent must sit exactly one level above the new unit\'s type. Depth comes ' \
+                           'from the type rather than from where the unit is hung, so that is the only ' \
+                           'structural mistake this route can make, and it is reported at /parent_id.' \
+                           "\n\n" \
+                           'Send an Idempotency-Key if the request may be retried: a timeout tells a ' \
+                           'client nothing about whether the unit was created, and a duplicate unit is ' \
+                           'more awkward to undo here than elsewhere, because retiring it leaves a ' \
+                           'tombstone in the history.',
+          'parameters' => [{ '$ref' => '#/components/parameters/IdempotencyKey' }],
+          'requestBody' => {
+            'required' => true,
+            'description' => 'The unit to create.',
+            'content' => { MEDIA_JSON => { 'schema' => { '$ref' => '#/components/schemas/OrgUnitInput' } } }
+          },
+          'responses' => {
+            '201' => json_response(
+              '201 -- created. Location carries the new unit\'s URL and ETag its first entity tag, so a ' \
+              'subsequent conditional write needs no extra GET.',
+              { '$ref' => '#/components/schemas/OrgUnit' },
+              headers: {
+                'Location' => { '$ref' => '#/components/headers/Location' },
+                'ETag' => { '$ref' => '#/components/headers/ETag' }
+              }
+            )
+          }.merge(problem_responses(base_url,
+                                    ORG_READ_ERRORS + ORG_BODY_ERRORS +
+                                    %i[conflict idempotency_key_invalid idempotency_key_conflict
+                                       idempotency_key_reused]))
+        }
+      }
+    }
+  end
+
+  def org_member_path(base_url, api_version, id_param, if_match)
+    {
+      "/#{api_version}/org-units/{id}" => {
+        'summary' => 'A single org unit.',
+        'description' => 'Any method other than GET, PATCH and DELETE on this path is answered 405, with ' \
+                         'a problem document and an Allow header naming the three that work. There is no ' \
+                         'PUT: a full replacement would have to carry parent_id, and parent_id has one ' \
+                         'writer.',
+        'parameters' => [id_param],
+        'get' => {
+          'operationId' => 'getOrgUnit',
+          'tags' => ['Organization'],
+          'summary' => 'Fetch a unit.',
+          'description' => 'The ETag on the response is the unit\'s version in quotes. Keep it: every ' \
+                           'write to this unit, including the move, requires it in If-Match.',
+          'parameters' => [
+            { '$ref' => '#/components/parameters/IfNoneMatch' },
+            { '$ref' => '#/components/parameters/IfMatchOptional' }
+          ],
+          'responses' => {
+            '200' => json_response('200 -- the unit.', { '$ref' => '#/components/schemas/OrgUnit' },
+                                   headers: etag_header),
+            '304' => not_modified_response
+          }.merge(problem_responses(base_url, ORG_READ_ERRORS + %i[not_found precondition_failed]))
+        },
+        'patch' => {
+          'operationId' => 'patchOrgUnit',
+          'tags' => ['Organization'],
+          'summary' => 'Rename a unit.',
+          'description' => 'A rename, and nothing else. name and code are the only members this route ' \
+                           'will change; unit_type and parent_id are refused with a 422 rather than ' \
+                           'applied.' \
+                           "\n\n" \
+                           'Structure moves through POST /v1/org-units/{id}/move instead, which is what ' \
+                           'keeps parent_id single-writer and therefore keeps the derived path cache ' \
+                           'trustworthy. Renaming is also safe in a way moving is not: a path is built ' \
+                           'from ids, so a rename invalidates nothing beneath the unit.' \
+                           "\n\n" \
+                           'If-Match is required.',
+          'parameters' => [if_match],
+          'requestBody' => {
+            'required' => true,
+            'description' => 'An RFC 7396 JSON Merge Patch. Media type is ' \
+                             "#{MEDIA_MERGE_PATCH}; sending application/json is a 415. A member set to " \
+                             'null DELETES that member, which then has to survive validation.',
+            'content' => {
+              MEDIA_MERGE_PATCH => { 'schema' => { '$ref' => '#/components/schemas/OrgUnitMergePatch' } }
+            }
+          },
+          'responses' => {
+            '200' => json_response(
+              '200 -- the unit after the rename. ETag carries the new entity tag, so the next conditional ' \
+              'write needs no re-read.',
+              { '$ref' => '#/components/schemas/OrgUnit' },
+              headers: etag_header
+            )
+          }.merge(problem_responses(base_url, ORG_MEMBER_WRITE_ERRORS))
+        },
+        'delete' => {
+          'operationId' => 'retireOrgUnit',
+          'tags' => ['Organization'],
+          'summary' => 'Retire a unit.',
+          'description' => 'Retires the unit; it does not delete it. A unit that has held clinics has to ' \
+                           'stay resolvable or their history stops making sense -- an old placement names ' \
+                           'a parent by id, and an id that resolves to nothing turns a historical answer ' \
+                           'into a gap. The unit disappears from the collection and reappears under ' \
+                           'include_retired=true, which is why the response is 204 rather than 200: there ' \
+                           'is a row left, but nothing a client should treat as live.' \
+                           "\n\n" \
+                           'A unit with live children is refused with a 422. Retiring an interior node ' \
+                           'would leave its children pointing at something retired, which the integrity ' \
+                           'view reports and no client asked for; retire or move them first.' \
+                           "\n\n" \
+                           'If-Match is required, for the same reason the rename needs it: retiring a ' \
+                           'unit somebody has just reorganised destroys work that was never seen.',
+          'parameters' => [if_match],
+          'responses' => {
+            '204' => { 'description' => '204 -- retired. No body.' }
+          }.merge(problem_responses(base_url,
+                                    ORG_READ_ERRORS +
+                                    %i[not_found precondition_failed precondition_required
+                                       validation_error]))
+        }
+      }
+    }
+  end
+
+  def org_move_path(base_url, api_version, id_param, if_match)
+    {
+      "/#{api_version}/org-units/{id}/move" => {
+        'summary' => 'Re-parenting a unit.',
+        'parameters' => [id_param],
+        'post' => {
+          'operationId' => 'moveOrgUnit',
+          'tags' => ['Organization'],
+          'summary' => 'Move a unit under a different parent, effective from a date.',
+          'description' => 'The only route in this API that changes the shape of the tree, and the only ' \
+                           'writer of parent_id. It exists as its own route rather than as a member of ' \
+                           'the patch document for two reasons.' \
+                           "\n\n" \
+                           'The first is mechanical. parent_id, path and depth are a derived cache of ' \
+                           'org_placements, and that cache is only defensible while it has exactly one ' \
+                           'writer: this route closes the open placement, opens the next, rewrites the ' \
+                           'unit\'s path and rewrites every descendant\'s path prefix, all inside one ' \
+                           'transaction. A second way to set parent_id would be a second way for the ' \
+                           'cache and its source to part company.' \
+                           "\n\n" \
+                           'The second is that a move is a different act from a rename. It is dated, it ' \
+                           'is recorded as history, and it changes who can see what once scoping lands. ' \
+                           'A rename is none of those.' \
+                           "\n\n" \
+                           'Depth never changes -- not the unit\'s, not any descendant\'s -- because ' \
+                           'depth comes from the type. Only the leading segment of a path is rewritten. ' \
+                           'The new parent must sit exactly one level above the unit\'s type, and a ' \
+                           'parent inside the unit\'s own subtree is refused; both are reported at ' \
+                           '/parent_id.' \
+                           "\n\n" \
+                           'The move is dated with effective_from, and the interval is half-open: the ' \
+                           'previous placement closes at that date and the date itself belongs to the new ' \
+                           'one, so no day is ever covered twice. Backdating is ordinary -- somebody ' \
+                           'usually enters a reorganisation after it happened -- and the placement keeps ' \
+                           'both dates, recorded_at as well as effective_from.' \
+                           "\n\n" \
+                           'If-Match is required, and there is no Idempotency-Key: If-Match already makes ' \
+                           'a retry safe, because the version the first attempt consumed no longer ' \
+                           'matches.',
+          'parameters' => [if_match],
+          'requestBody' => {
+            'required' => true,
+            'description' => 'The new parent, and the date the move takes effect.',
+            'content' => { MEDIA_JSON => { 'schema' => { '$ref' => '#/components/schemas/OrgUnitMove' } } }
+          },
+          'responses' => {
+            '200' => json_response(
+              '200 -- the unit after the move, with its new parent_id and path. Descendants moved with ' \
+              'it; re-read the collection to see their paths.',
+              { '$ref' => '#/components/schemas/OrgUnit' },
+              headers: etag_header
+            )
+          }.merge(problem_responses(base_url, ORG_MEMBER_WRITE_ERRORS))
+        }
+      }
+    }
+  end
+
+  def org_placements_path(base_url, api_version, id_param)
+    {
+      "/#{api_version}/org-units/{id}/placements" => {
+        'summary' => 'Where a unit has sat, and when.',
+        'parameters' => [id_param],
+        'get' => {
+          'operationId' => 'listOrgUnitPlacements',
+          'tags' => ['Organization'],
+          'summary' => 'Read a unit\'s placement history.',
+          'description' => 'A unit\'s `path` answers where it sits now. This answers where it has sat, ' \
+                           'and it is a separate route because the two are different kinds of fact: each ' \
+                           'edge in an ancestor chain has its own validity interval, so the chain valid ' \
+                           'on a past date is the composition of the edges valid on it, and no single ' \
+                           'stored string can hold that. A client that wants an as-of ancestry walks ' \
+                           'these intervals rather than reading an old path, because there is no old path ' \
+                           'to read.' \
+                           "\n\n" \
+                           'One row per assertion, oldest first. Each carries a half-open interval ' \
+                           '[effective_from, effective_to): the end is exclusive, so a move dated the 1st ' \
+                           'closes the previous placement at the 1st and the 1st belongs to the new one. ' \
+                           'An open placement has effective_to null, and there is at most one.' \
+                           "\n\n" \
+                           'Corrections are append-with-tombstone rather than edits. Correcting an ' \
+                           'assertion stamps superseded_at on it, names the replacement in superseded_by ' \
+                           'and records why in note, so the history keeps both what was believed and what ' \
+                           'it was corrected to. Those rows are hidden by default; ' \
+                           'include_superseded=true shows them, which is how a correction is audited.' \
+                           "\n\n" \
+                           'No ETag here. The response is not cacheable and carries no validators, ' \
+                           'because a history that grows a row whenever a correction lands is not worth ' \
+                           'revalidating.',
+          'parameters' => [{ '$ref' => '#/components/parameters/IncludeSuperseded' }],
+          'responses' => {
+            '200' => json_response(
+              '200 -- the placement history, oldest first.',
+              { '$ref' => '#/components/schemas/OrgPlacementCollection' }
+            )
+          }.merge(problem_responses(base_url, ORG_READ_ERRORS + %i[not_found]))
         }
       }
     }
@@ -1081,7 +1949,7 @@ module OpenAPI
             ),
             '304' => not_modified_response
           }.merge(problem_responses(base_url,
-                                    %i[invalid_parameter invalid_cursor precondition_failed internal_error]))
+                                    ORG_READ_ERRORS + %i[invalid_parameter invalid_cursor precondition_failed]))
         },
         'post' => {
           'operationId' => 'createClinic',
@@ -1109,9 +1977,10 @@ module OpenAPI
               }
             )
           }.merge(problem_responses(base_url,
+                                    ORG_READ_ERRORS +
                                     %i[malformed_json idempotency_key_invalid unsupported_media_type
-                                       idempotency_key_conflict validation_error idempotency_key_reused
-                                       internal_error]))
+                                       content_too_large idempotency_key_conflict validation_error
+                                       idempotency_key_reused]))
         }
       }
     }
@@ -1130,8 +1999,12 @@ module OpenAPI
       )
     end
 
-    write_errors = %i[malformed_json unsupported_media_type not_found precondition_failed
-                      precondition_required validation_error internal_error]
+    # ORG_READ_ERRORS is not org-specific despite the name: it is the set every
+    # authenticated /v1 route can emit, and these routes became authenticated
+    # and rate limited after this list was first written.
+    write_errors = ORG_READ_ERRORS +
+                   %i[malformed_json unsupported_media_type content_too_large not_found
+                      precondition_failed precondition_required validation_error]
 
     {
       "/#{api_version}/clinics/{id}" => {
@@ -1153,7 +2026,7 @@ module OpenAPI
             '200' => json_response('200 -- the clinic.', { '$ref' => '#/components/schemas/Clinic' },
                                    headers: etag_header),
             '304' => not_modified_response
-          }.merge(problem_responses(base_url, %i[not_found precondition_failed internal_error]))
+          }.merge(problem_responses(base_url, ORG_READ_ERRORS + %i[not_found precondition_failed]))
         },
         'put' => {
           'operationId' => 'replaceClinic',
@@ -1206,7 +2079,7 @@ module OpenAPI
           'responses' => {
             '204' => { 'description' => '204 -- deleted. No body.' }
           }.merge(problem_responses(base_url,
-                                    %i[not_found precondition_failed precondition_required internal_error]))
+                                    ORG_READ_ERRORS + %i[not_found precondition_failed precondition_required]))
         }
       }
     }
@@ -1218,11 +2091,18 @@ module OpenAPI
 
   def description
     <<~TEXT.strip
-      Clinic operations for Crescendo.
+      Clinic and organization operations for Crescendo.
 
       This document is generated from the running application rather than maintained
       by hand, so it describes the API you are talking to and not a version of it
       that someone remembered to update.
+
+      Two resources. Clinics are paginated, because there will eventually be
+      thousands of them. The organization tree above them is not, because it is tens
+      of rows and half a tree is not a useful page. Its shape is data rather than
+      schema: the levels come from /v1/org-unit-types, so a tier added between two
+      existing ones is a row rather than a client release, and a client that
+      hardcodes "market" is a client that breaks that day.
 
       Three conventions run through every endpoint.
 
@@ -1249,7 +2129,9 @@ module OpenAPI
       { 'name' => 'Health', 'description' => 'Liveness and readiness. The status code is the contract.' },
       { 'name' => 'Discovery', 'description' => 'The API catalog and this description.' },
       { 'name' => 'Reference', 'description' => 'Reference data that clients render rather than hardcode.' },
-      { 'name' => 'Clinics', 'description' => 'The clinics resource.' }
+      { 'name' => 'Clinics', 'description' => 'The clinics resource.' },
+      { 'name' => 'Organization',
+        'description' => 'The tree above clinics, its levels, and the record of where each unit has sat.' }
     ]
   end
 
@@ -1268,7 +2150,8 @@ module OpenAPI
                  .merge(auth_paths(base_url, api_version))
                  .merge(reference_paths(base_url, api_version))
                  .merge(collection_paths(base_url, api_version))
-                 .merge(member_paths(base_url, api_version)),
+                 .merge(member_paths(base_url, api_version))
+                 .merge(org_paths(base_url, api_version)),
       'components' => components(base_url, api_version)
     }
   end

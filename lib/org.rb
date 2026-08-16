@@ -73,6 +73,11 @@ module Org
   # The proposed parent is not exactly one level above the subject's type.
   class WrongDepth < Error; end
 
+  # A move was asked to take effect on or before the day the current placement
+  # began. Its own class because the remedy is a different operation, not a
+  # different argument -- see move! for why.
+  class NotAMove < Error; end
+
   module_function
 
   # ---------------------------------------------------------------------------
@@ -251,6 +256,24 @@ module Org
         raise Cycle, 'a unit cannot be moved beneath itself'
       end
 
+      # A move on or before the day the current placement began would close that
+      # placement into a zero-length interval, and a zero-length half-open
+      # interval covers no dates at all -- so history would claim the unit was
+      # never under its previous parent.
+      #
+      # That is not a move. If it never operated under the old parent, the
+      # original placement was recorded WRONGLY, and the operation that says so
+      # is a correction: it tombstones the wrong assertion and keeps both, which
+      # is exactly the distinction org_placements exists to preserve. Refusing
+      # here and naming the alternative keeps the two from blurring.
+      current = current_placement(id, con: con)
+      if current && effective_from <= current[:effective_from]
+        raise NotAMove,
+              "this unit has been under its current parent since #{current[:effective_from]}, so a move " \
+              "effective #{effective_from} would erase that period rather than end it. Correct the " \
+              'placement instead if it was recorded wrongly.'
+      end
+
       old_path = unit[:path]
       new_path = "#{parent ? parent[:path] : SEPARATOR}#{id}#{SEPARATOR}"
 
@@ -304,6 +327,16 @@ module Org
       rebuild_cache!(con: con, now: now)
       current_placement(wrong[:subject_id], con: con)
     end
+  end
+
+  # Renaming only. Structure never moves through here -- that is move!'s job,
+  # and keeping them apart is what keeps parent_id single-writer.
+  def rename!(id, name:, code: nil, now: Time.now.utc)
+    Store.with do |con|
+      con.query('UPDATE org_units SET name = ?, code = ?, updated_at = ?, version = version + 1 WHERE id = ?',
+                name.to_s.strip, code, now, id)
+    end
+    find(id)
   end
 
   def retire!(id, now: Time.now.utc)

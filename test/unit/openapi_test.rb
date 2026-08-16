@@ -209,6 +209,99 @@ class OpenAPISchemaDerivationTest < Minitest::Test
 
     assert_match(/service_lines/, error.message)
   end
+
+  # ---------------------------------------------------------------------------
+  # The organization tree, derived from Org the way the clinic schemas are
+  # derived from Store
+  # ---------------------------------------------------------------------------
+
+  def test_org_schemas_carry_exactly_the_columns_org_stores
+    {
+      'OrgUnit' => Org::UNIT_COLUMNS,
+      'OrgUnitType' => Org::TYPE_COLUMNS,
+      'OrgPlacement' => Org::PLACEMENT_COLUMNS
+    }.each do |name, columns|
+      assert_equal columns.map(&:to_s), schema(name)['properties'].keys, "#{name} does not match its columns"
+      assert_equal columns.map(&:to_s).sort, schema(name)['required'].sort,
+                   "#{name} renders every column, so every column is required"
+    end
+  end
+
+  # effective_from is the one member of the create body that is not a column of
+  # org_units: it dates the placement the unit is created with, and the two are
+  # written in one transaction.
+  def test_the_org_unit_input_is_the_stored_columns_minus_the_server_owned_ones_plus_the_placement_date
+    expected = (Org::UNIT_COLUMNS - OpenAPI::ORG_UNIT_SERVER_OWNED).map(&:to_s) + ['effective_from']
+
+    assert_equal expected, schema('OrgUnitInput')['properties'].keys
+  end
+
+  # The narrowness is the point: parent_id has exactly one writer, and it is not
+  # this route.
+  def test_the_org_unit_patch_can_change_nothing_structural
+    patchable = schema('OrgUnitMergePatch')['properties'].keys
+
+    assert_equal %w[name code], patchable
+    OpenAPI::ORG_UNIT_STRUCTURAL.each do |member|
+      refute_includes patchable, member.to_s, "#{member} must not be patchable"
+    end
+    assert_nil schema('OrgUnitMergePatch')['required']
+  end
+
+  def test_the_move_body_takes_a_parent_and_a_date_and_nothing_else
+    move = schema('OrgUnitMove')
+
+    assert_equal %w[parent_id effective_from], move['properties'].keys
+    assert_equal %w[parent_id], move['required']
+    assert_equal false, move['additionalProperties']
+  end
+
+  def test_the_org_input_and_patch_documents_reject_unknown_members
+    %w[OrgUnitInput OrgUnitMergePatch].each do |name|
+      assert_equal false, schema(name)['additionalProperties'], "#{name} accepts unknown members"
+    end
+  end
+
+  def test_org_nullable_columns_are_typed_nullable_and_non_null_columns_are_not
+    props = schema('OrgUnit')['properties']
+
+    %w[code parent_id retired_at].each do |column|
+      assert_includes Array(props[column]['type']), 'null', "#{column} should admit null"
+    end
+
+    %w[id unit_type name path depth is_root created_at updated_at version].each do |column|
+      refute_includes Array(props[column]['type']), 'null', "#{column} should not admit null"
+    end
+  end
+
+  def test_an_undescribed_org_column_is_a_loud_failure_too
+    [OpenAPI::ORG_UNIT_FIELDS, OpenAPI::ORG_TYPE_FIELDS, OpenAPI::ORG_PLACEMENT_FIELDS].each do |registry|
+      error = assert_raises(ArgumentError) { OpenAPI.property_schema(:leader_user_id, registry) }
+
+      assert_match(/leader_user_id/, error.message)
+    end
+  end
+
+  # The prose is the half of this document that has no machine-readable source,
+  # so the reasoning that would otherwise live only in a commit message is
+  # pinned here. Each of these is a question a client would otherwise have to
+  # ask a human.
+  def test_the_document_explains_the_decisions_a_client_cannot_infer
+    unit = schema('OrgUnit')
+    collection = DOCUMENT.dig('paths', "/#{API::API_VERSION}/org-units", 'get', 'description')
+    move = DOCUMENT.dig('paths', "/#{API::API_VERSION}/org-units/{id}/move", 'post', 'description')
+    history = DOCUMENT.dig('paths', "/#{API::API_VERSION}/org-units/{id}/placements", 'get', 'description')
+    retire = DOCUMENT.dig('paths', "/#{API::API_VERSION}/org-units/{id}", 'delete', 'description')
+
+    assert_match(/not paginated/i, collection)
+    assert_match(/half a tree/i, collection)
+    assert_match(/only writer of parent_id/i, move)
+    assert_match(/ids/, unit.dig('properties', 'path', 'description'))
+    assert_match(/placements/, unit.dig('properties', 'path', 'description'))
+    assert_match(/half-open/i, history)
+    assert_match(/superseded_by/, history)
+    assert_match(/not delete/i, retire)
+  end
 end
 
 # =============================================================================
@@ -275,6 +368,19 @@ class OpenAPIProblemDerivationTest < Minitest::Test
     assert_equal %w[detail pointer], member['properties'].keys
     assert_match(/extension/i, validation['description'])
     assert_match(/IANA/, validation['description'])
+  end
+
+  # :conflict was added to the registry after this generator was written and had
+  # to appear without one being edited. It also lands on 409, which
+  # idempotency_key_conflict already occupied, so the shared-status branch is
+  # what actually renders it -- and a client is told to branch on `type`.
+  def test_a_status_shared_by_two_problem_types_names_both_and_exemplifies_each
+    response = DOCUMENT.dig('paths', "/#{API::API_VERSION}/org-units", 'post', 'responses', '409')
+    examples = response.dig('content', Problem::MEDIA_TYPE, 'examples')
+
+    assert_equal %w[conflict idempotency_key_conflict].sort, examples.keys.sort
+    assert_match(/branch on the `type` member/i, response['description'])
+    examples.each_value { |example| assert_equal 409, example['value']['status'] }
   end
 
   def test_validation_responses_carry_the_validation_problem_schema
@@ -449,30 +555,59 @@ end
 #   3. The route literals in api.rb's source are extracted and must all appear
 #      as segments of a documented path. That catches a whole new path.
 #
-# A member route needs a clinic to exist, or its 404 is indistinguishable from
-# "unrouted". The fixture is inserted through Store rather than through POST on
-# purpose: a drift probe must not depend on the write path it is probing.
+# A member route needs its subject to exist, or its 404 is indistinguishable
+# from "unrouted". The fixtures are inserted through Store and Org rather than
+# through POST on purpose: a drift probe must not depend on the write path it is
+# probing.
+#
+# One fixture is not enough once there is more than one resource. Substituting a
+# clinic's id into /v1/org-units/{id} produces a live route answering 404, which
+# this suite would read as "documented but unrouted" -- the failure would be
+# real, loud, and about nothing. So the substitution is a per-path map, and a
+# templated path with no entry in it raises rather than borrowing whichever id
+# came to hand.
 # =============================================================================
 
 class OpenAPIRouteDriftTest < APITest
   include DocumentHelpers
 
-  FIXTURE_ID = '019203ff-0000-7000-8000-0000000dr1f7'
+  CLINIC_FIXTURE_ID = '019203ff-0000-7000-8000-0000000dr1f7'
+
+  # Its own account rather than the suite's. The probe has to be able to reopen
+  # its session mid-test (see drive), and sign_in_default! cannot be called
+  # twice -- the second Identity.create collides on the email.
+  PROBE_EMAIL = 'route-probe@crescendoaba.example'
 
   # Bodies are irrelevant to routing: every unsafe member method rejects the
   # request on its precondition before it ever looks at one, so probing cannot
-  # mutate the fixture.
+  # mutate the fixtures.
   ROUTED_STATUSES_EXCLUDED = [404, 405].freeze
 
   def setup
     super
-    Store.insert_clinic(fixture)
+    # Every route under /v1 is behind a session, and a session is a Redis
+    # record. Without one, every probe below answers 401 and every assertion in
+    # this class passes without touching the routing it exists to check.
+    require_redis!
+
+    Store.insert_clinic(clinic_fixture)
+    @org_unit_id = plant_org_tree!
+    Identity.create(email: PROBE_EMAIL, full_name: 'Route Probe', role: 'administrator',
+                    password: SUITE_PASSWORD)
+    open_probe_session!
   end
 
-  def fixture
+  def open_probe_session!
+    post_json "/#{API::API_VERSION}/auth/session", { 'email' => PROBE_EMAIL, 'password' => SUITE_PASSWORD }
+    return if last_response.status == 201
+
+    raise "the probe could not open a session: #{last_response.status} #{last_response.body}"
+  end
+
+  def clinic_fixture
     now = Time.now.utc
     {
-      id: FIXTURE_ID, name: 'Route Probe Clinic', status: 'open', npi: nil,
+      id: CLINIC_FIXTURE_ID, name: 'Route Probe Clinic', status: 'open', npi: nil,
       cost_center: nil, capacity: 10, time_zone: 'America/Chicago',
       addr_line1: '1 Probe Way', addr_line2: nil, addr_locality: 'Austin',
       addr_region: 'TX', addr_postal_code: '78701', addr_country: 'US',
@@ -482,10 +617,54 @@ class OpenAPIRouteDriftTest < APITest
     }
   end
 
-  def concrete(path) = path.sub('{id}', FIXTURE_ID)
+  # The org tables are not truncated between tests the way clinics and users
+  # are, and only one root may exist, so the tree is cleared before the probe
+  # plants its own. The unit is a root: it is the one type that needs no parent,
+  # which keeps the fixture a single row.
+  def plant_org_tree!
+    Store.with do |con|
+      con.query('DELETE FROM org_placements')
+      con.query('DELETE FROM org_units')
+    end
+    Org.create!(unit_type: 'organization', name: 'Route Probe Org', parent_id: nil)[:id]
+  end
 
+  # An id of the right kind for each templated path. Keyed by the documented
+  # path rather than guessed from its segments: a guess would quietly pick
+  # something for a path it had never seen, and quietly picking is the failure
+  # mode this whole file exists to prevent.
+  def fixture_ids
+    {
+      "/#{API::API_VERSION}/clinics/{id}" => CLINIC_FIXTURE_ID,
+      "/#{API::API_VERSION}/org-units/{id}" => @org_unit_id,
+      "/#{API::API_VERSION}/org-units/{id}/move" => @org_unit_id,
+      "/#{API::API_VERSION}/org-units/{id}/placements" => @org_unit_id
+    }
+  end
+
+  def concrete(path)
+    return path unless path.include?('{id}')
+
+    id = fixture_ids.fetch(path) do
+      raise "#{path} is templated but has no fixture id -- add one to fixture_ids, or every probe of " \
+            'this path asks about a resource of the wrong kind and reads its 404 as an unrouted path'
+    end
+    path.sub('{id}', id)
+  end
+
+  # Driving every documented operation means driving DELETE /v1/auth/session,
+  # which ends the probe's own session -- and an ended session turns every
+  # subsequent probe into a 401. A 401 is neither 404 nor 405, so the checks
+  # below would keep passing while proving nothing at all about the routes after
+  # it. So 401 is read as "the session is gone" rather than as an answer: the
+  # session is reopened and the probe repeated. Nothing else under /v1 can
+  # produce a 401 here, because the probe is an administrator.
   def drive(method, path)
     send(method, concrete(path))
+    if last_response.status == 401
+      open_probe_session!
+      send(method, concrete(path))
+    end
     last_response.status
   end
 
@@ -550,7 +729,15 @@ class OpenAPIRouteDriftTest < APITest
       "get /#{API::API_VERSION}/clinics/{id}",
       "put /#{API::API_VERSION}/clinics/{id}",
       "patch /#{API::API_VERSION}/clinics/{id}",
-      "delete /#{API::API_VERSION}/clinics/{id}"
+      "delete /#{API::API_VERSION}/clinics/{id}",
+      "get /#{API::API_VERSION}/org-unit-types",
+      "get /#{API::API_VERSION}/org-units",
+      "post /#{API::API_VERSION}/org-units",
+      "get /#{API::API_VERSION}/org-units/{id}",
+      "patch /#{API::API_VERSION}/org-units/{id}",
+      "delete /#{API::API_VERSION}/org-units/{id}",
+      "post /#{API::API_VERSION}/org-units/{id}/move",
+      "get /#{API::API_VERSION}/org-units/{id}/placements"
     ].sort
 
     assert_equal expected, operations.map { |method, path| "#{method} #{path}" }.sort

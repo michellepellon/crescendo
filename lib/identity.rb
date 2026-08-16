@@ -32,6 +32,7 @@ module Identity
     can_read_clinics can_write_clinics can_delete_clinics
     can_read_clients can_write_clients can_read_phi
     can_manage_users can_view_audit_log can_export_data
+    can_read_org_units can_manage_org_units can_move_clinics can_assign_scopes
     retired_at
   ].freeze
 
