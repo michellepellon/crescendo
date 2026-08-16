@@ -1,0 +1,61 @@
+/* ABOUTME: The rename screen: two fields in one column, nothing else.
+   ABOUTME: Narrow on purpose, because a wide box for a short name reads as a bigger job than it is. */
+
+.unit-rename {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 38rem;
+}
+
+.unit-rename-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: flex-start;
+  font-size: var(--text-sm);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.unit-rename-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.unit-rename-title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+/* 7.18:1 light, 9.36:1 dark on the page surface. */
+.unit-rename-subtitle {
+  margin-top: var(--space-1);
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+.unit-rename-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-5);
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-container);
+}
+
+.unit-rename-actions,
+.unit-rename-conflict-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.unit-rename-skeleton {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 38rem;
+}

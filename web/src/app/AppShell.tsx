@@ -6,6 +6,7 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { BuildingsIcon, CaretDownIcon, SignOutIcon, UserIcon } from '@phosphor-icons/react'
 import { useAuth } from './AuthProvider'
+import { can } from '../lib/types'
 import { ThemeToggle } from '../components/ThemeToggle/ThemeToggle'
 import { Callout } from '../components/Callout/Callout'
 import './AppShell.css'
@@ -40,6 +41,14 @@ export function AppShell() {
             <NavLink to="/clinics" className={navClass}>
               Clinics
             </NavLink>
+            {/* Hidden rather than shown-and-refused. A section an account cannot
+                open is not a section it should be invited into, and the route
+                still explains itself if someone arrives by link. */}
+            {can(user, 'can_read_org_units') ? (
+              <NavLink to="/organization" className={navClass}>
+                Organization
+              </NavLink>
+            ) : null}
           </nav>
 
           <div className="shell-header-tools">

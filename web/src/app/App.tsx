@@ -1,8 +1,9 @@
 // ABOUTME: Route table and the provider stack the whole app runs inside.
 // ABOUTME: Reference data loads once, behind the auth gate, and is shared from there.
 
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { AuthProvider } from './AuthProvider'
+import { OrgUnitTypesProvider } from './OrgUnitTypesProvider'
 import { StatusesProvider } from './StatusesProvider'
 import { ThemeProvider } from './ThemeProvider'
 import { RequireAuth } from './RequireAuth'
@@ -12,6 +13,10 @@ import { ClinicsList } from '../routes/ClinicsList/ClinicsList'
 import { ClinicDetail } from '../routes/ClinicDetail/ClinicDetail'
 import { ClinicEdit } from '../routes/ClinicEdit/ClinicEdit'
 import { ClinicNew } from '../routes/ClinicNew/ClinicNew'
+import { Organization } from '../routes/Organization/Organization'
+import { OrgUnitDetail } from '../routes/OrgUnitDetail/OrgUnitDetail'
+import { OrgUnitNew } from '../routes/OrgUnitNew/OrgUnitNew'
+import { OrgUnitRename } from '../routes/OrgUnitRename/OrgUnitRename'
 import { NotFound } from '../routes/NotFound/NotFound'
 
 export function App() {
@@ -35,6 +40,23 @@ export function App() {
             <Route path="/clinics/new" element={<ClinicNew />} />
             <Route path="/clinics/:id" element={<ClinicDetail />} />
             <Route path="/clinics/:id/edit" element={<ClinicEdit />} />
+
+            {/* The level reference data is loaded here rather than at the top,
+                because only these screens read it. The provider stays mounted
+                while moving between them, so it is fetched once per visit. */}
+            <Route
+              element={
+                <OrgUnitTypesProvider>
+                  <Outlet />
+                </OrgUnitTypesProvider>
+              }
+            >
+              <Route path="/organization" element={<Organization />} />
+              <Route path="/organization/new" element={<OrgUnitNew />} />
+              <Route path="/organization/:id" element={<OrgUnitDetail />} />
+              <Route path="/organization/:id/rename" element={<OrgUnitRename />} />
+            </Route>
+
             <Route path="*" element={<NotFound />} />
           </Route>
         </Routes>

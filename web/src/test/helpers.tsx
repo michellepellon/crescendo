@@ -5,7 +5,14 @@ import { render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { vi } from 'vitest'
 import { App } from '../app/App'
-import type { Clinic, ClinicStatus, User } from '../lib/types'
+import type {
+  Clinic,
+  ClinicStatus,
+  OrgUnit,
+  OrgUnitType,
+  Placement,
+  User,
+} from '../lib/types'
 
 export interface RecordedCall {
   url: string
@@ -166,6 +173,8 @@ const CAPABILITY_KEYS = [
   'can_manage_users',
   'can_view_audit_log',
   'can_export_data',
+  'can_read_org_units',
+  'can_manage_org_units',
 ] as const
 
 function capabilities(granted: string[]): Record<string, boolean> {
@@ -194,6 +203,7 @@ export const COORDINATOR: User = {
     'can_write_clinics',
     'can_read_clients',
     'can_write_clients',
+    'can_read_org_units',
   ]),
 }
 
@@ -204,7 +214,9 @@ export const VIEWER: User = {
   role: 'viewer',
   role_label: 'Viewer',
   must_change_password: false,
-  capabilities: capabilities(['can_read_clinics']),
+  // Reads the organization but cannot change it, which is the pairing the write
+  // affordances have to be gated against.
+  capabilities: capabilities(['can_read_clinics', 'can_read_org_units']),
 }
 
 export function makeClinic(overrides: Partial<Clinic> = {}): Clinic {
@@ -250,5 +262,187 @@ export function baseRoutes(user: User, statuses: ClinicStatus[] = STATUSES): Rou
   return [
     { path: '/v1/me', respond: () => jsonResponse(user) },
     { path: '/v1/clinic-statuses', respond: () => jsonResponse({ data: statuses }) },
+  ]
+}
+
+/* --------------------------------------------------------------------------
+   Organization fixtures.
+
+   Every field here was copied from a real response of the running API, checked
+   with curl: the collection is wrapped in { data }, a member is not wrapped at
+   all, `path` is ids with a leading and trailing slash, `code` is null when
+   absent, and the ETag on a member is the bare version number in quotes. The
+   levels come from GET /v1/org-unit-types verbatim, including the flags the UI
+   derives its behaviour from.
+   -------------------------------------------------------------------------- */
+
+export const ORG_UNIT_TYPES: OrgUnitType[] = [
+  {
+    code: 'organization',
+    label: 'Organization',
+    description: 'The operator itself. Exactly one, and the root of everything below it.',
+    display_order: 10,
+    depth: 0,
+    is_root: true,
+    requires_parent: false,
+    can_contain_units: true,
+    can_contain_clinics: false,
+    allows_leader: true,
+    counts_toward_rollup: true,
+    is_scope_assignable: true,
+    retired_at: null,
+  },
+  {
+    code: 'area',
+    label: 'Area',
+    description: 'A group of markets, usually a multi-state region with its own leadership.',
+    display_order: 20,
+    depth: 1,
+    is_root: false,
+    requires_parent: true,
+    can_contain_units: true,
+    can_contain_clinics: false,
+    allows_leader: true,
+    counts_toward_rollup: true,
+    is_scope_assignable: true,
+    retired_at: null,
+  },
+  {
+    code: 'market',
+    label: 'Market',
+    description: 'A metro or sub-region. Clinics hang directly off a market.',
+    display_order: 30,
+    depth: 2,
+    is_root: false,
+    requires_parent: true,
+    can_contain_units: false,
+    can_contain_clinics: true,
+    allows_leader: true,
+    counts_toward_rollup: true,
+    is_scope_assignable: true,
+    retired_at: null,
+  },
+]
+
+export const ROOT_ID = '0192c000-0000-7000-8000-000000000001'
+export const GULF_COAST_ID = '0192c000-0000-7000-8000-000000000002'
+export const MOUNTAIN_WEST_ID = '0192c000-0000-7000-8000-000000000003'
+export const HOUSTON_ID = '0192c000-0000-7000-8000-000000000004'
+export const NEW_ORLEANS_ID = '0192c000-0000-7000-8000-000000000005'
+export const DENVER_ID = '0192c000-0000-7000-8000-000000000006'
+
+export function makeOrgUnit(overrides: Partial<OrgUnit> = {}): OrgUnit {
+  return {
+    id: HOUSTON_ID,
+    unit_type: 'market',
+    name: 'Houston',
+    code: 'HOU',
+    parent_id: GULF_COAST_ID,
+    path: `/${ROOT_ID}/${GULF_COAST_ID}/${HOUSTON_ID}/`,
+    depth: 2,
+    is_root: false,
+    retired_at: null,
+    created_at: '2026-02-11T09:14:02Z',
+    updated_at: '2026-06-18T16:40:11Z',
+    version: 3,
+    ...overrides,
+  }
+}
+
+/**
+ * The tree the organization tests read, in the order the server returns it:
+ * sorted by path, so every unit follows the one it belongs to.
+ */
+export const ORG_UNITS: OrgUnit[] = [
+  makeOrgUnit({
+    id: ROOT_ID,
+    unit_type: 'organization',
+    name: 'Crescendo',
+    code: null,
+    parent_id: null,
+    path: `/${ROOT_ID}/`,
+    depth: 0,
+    is_root: true,
+    created_at: '2026-01-06T08:00:00Z',
+    updated_at: '2026-01-06T08:00:00Z',
+    version: 1,
+  }),
+  makeOrgUnit({
+    id: GULF_COAST_ID,
+    unit_type: 'area',
+    name: 'Gulf Coast',
+    code: 'GC',
+    parent_id: ROOT_ID,
+    path: `/${ROOT_ID}/${GULF_COAST_ID}/`,
+    depth: 1,
+    is_root: false,
+    created_at: '2026-01-20T10:30:00Z',
+    updated_at: '2026-05-02T12:00:00Z',
+    version: 2,
+  }),
+  makeOrgUnit({
+    id: HOUSTON_ID,
+    path: `/${ROOT_ID}/${GULF_COAST_ID}/${HOUSTON_ID}/`,
+  }),
+  makeOrgUnit({
+    id: NEW_ORLEANS_ID,
+    name: 'New Orleans',
+    code: null,
+    parent_id: GULF_COAST_ID,
+    path: `/${ROOT_ID}/${GULF_COAST_ID}/${NEW_ORLEANS_ID}/`,
+    created_at: '2026-03-02T11:05:00Z',
+    updated_at: '2026-03-02T11:05:00Z',
+    version: 1,
+  }),
+  makeOrgUnit({
+    id: MOUNTAIN_WEST_ID,
+    unit_type: 'area',
+    name: 'Mountain West',
+    code: 'MW',
+    parent_id: ROOT_ID,
+    path: `/${ROOT_ID}/${MOUNTAIN_WEST_ID}/`,
+    depth: 1,
+    is_root: false,
+    created_at: '2026-01-20T10:32:00Z',
+    updated_at: '2026-01-20T10:32:00Z',
+    version: 1,
+  }),
+  makeOrgUnit({
+    id: DENVER_ID,
+    name: 'Denver',
+    code: 'DEN',
+    parent_id: MOUNTAIN_WEST_ID,
+    path: `/${ROOT_ID}/${MOUNTAIN_WEST_ID}/${DENVER_ID}/`,
+    created_at: '2026-04-14T14:22:00Z',
+    updated_at: '2026-04-14T14:22:00Z',
+    version: 1,
+  }),
+]
+
+export function makePlacement(overrides: Partial<Placement> = {}): Placement {
+  return {
+    id: '0192d000-0000-7000-8000-000000000001',
+    subject_kind: 'org_unit',
+    subject_id: HOUSTON_ID,
+    parent_id: GULF_COAST_ID,
+    effective_from: '2026-02-11',
+    effective_to: null,
+    recorded_at: '2026-02-11T09:14:02Z',
+    recorded_by: ADMINISTRATOR.id,
+    superseded_at: null,
+    superseded_by: null,
+    note: null,
+    ...overrides,
+  }
+}
+
+/** The requests every organization screen makes before it can render. */
+export function orgRoutes(
+  units: OrgUnit[] = ORG_UNITS,
+  types: OrgUnitType[] = ORG_UNIT_TYPES,
+): Route[] {
+  return [
+    { path: '/v1/org-unit-types', respond: () => jsonResponse({ data: types }) },
+    { path: '/v1/org-units', respond: () => jsonResponse({ data: units }) },
   ]
 }

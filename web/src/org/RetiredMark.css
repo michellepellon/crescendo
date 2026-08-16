@@ -1,0 +1,26 @@
+/* ABOUTME: The retired badge: neutral pill, icon and word.
+   ABOUTME: Neutral rather than danger, because retiring is a normal end, not a failure. */
+
+.retired-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: 1px solid var(--status-neutral);
+  border-radius: var(--radius-pill);
+  background: var(--status-neutral-subtle);
+  /* 6.43:1 light, 6.28:1 dark on its own subtle ground. */
+  color: var(--status-neutral);
+  font-weight: var(--weight-normal);
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.retired-mark-small {
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.retired-mark-medium {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}

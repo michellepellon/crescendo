@@ -249,6 +249,15 @@ export const api = {
   put: <T>(path: string, body: unknown, etag: string) =>
     request<T>(path, { method: 'PUT', body, etag }),
 
+  /**
+   * A POST to an action sub-resource that changes a record which already exists,
+   * such as moving an org unit. It is a POST because the change is not a field
+   * edit, but it is still a write against a version someone read, so it carries
+   * If-Match exactly as a PATCH would.
+   */
+  postConditional: <T>(path: string, body: unknown, etag: string) =>
+    request<T>(path, { method: 'POST', body, etag }),
+
   /** RFC 7396 merge patch. A null value deletes the member; arrays replace whole. */
   patch: <T>(path: string, body: unknown, etag: string) =>
     request<T>(path, {

@@ -1,0 +1,35 @@
+/* ABOUTME: The move dialog's fields and the sentence that restates the move before it happens.
+   ABOUTME: Everything else comes from the shared dialog panel styles. */
+
+.move-dialog {
+  width: min(34rem, calc(100vw - var(--space-6)));
+}
+
+.move-dialog-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+/* The confirmation. Boxed and tinted so it reads as the consequence of the two
+   fields above it rather than as a third field. */
+.move-dialog-summary {
+  padding: var(--space-3);
+  background: var(--accent-subtle);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-control);
+  font-size: var(--text-sm);
+  /* 13.96:1 light, 11.78:1 dark on the accent-subtle ground. */
+  color: var(--text-primary);
+}
+
+.move-dialog-nowhere {
+  margin-top: var(--space-4);
+  padding: var(--space-3);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-control);
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+}

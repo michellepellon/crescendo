@@ -21,6 +21,12 @@ interface ConfirmDialogProps {
   confirmLabel: string
   pendingLabel: string
   pending?: boolean
+  /**
+   * Set when the action cannot be taken yet and the description says why. The
+   * dialog still opens: the explanation is the point, and it is read out on
+   * open, which a greyed-out trigger with no words next to it never is.
+   */
+  confirmDisabled?: boolean
   /** An error from the attempt, shown in the dialog rather than behind it. */
   error?: ReactNode
   onConfirm: () => void
@@ -35,6 +41,7 @@ export function ConfirmDialog({
   confirmLabel,
   pendingLabel,
   pending = false,
+  confirmDisabled = false,
   error,
   onConfirm,
 }: ConfirmDialogProps) {
@@ -63,6 +70,7 @@ export function ConfirmDialog({
             </Dialog.Close>
             <Button
               variant="danger"
+              disabled={confirmDisabled}
               pending={pending}
               pendingLabel={pendingLabel}
               onClick={onConfirm}

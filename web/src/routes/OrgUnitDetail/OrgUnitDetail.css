@@ -1,0 +1,159 @@
+/* ABOUTME: The org unit screen: trail, header, and the two panels that carry the real content.
+   ABOUTME: Panels bound the tables; the tables draw their own structure with rules. */
+
+.unit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.unit-back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: flex-start;
+  font-size: var(--text-sm);
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.unit-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.unit-trail-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.unit-trail-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.unit-trail-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.unit-trail-link:hover {
+  color: var(--accent-hover);
+}
+
+/* An icon, so 3:1 is the bar it has to clear: 4.19:1 light, 5.73:1 dark. */
+.unit-trail-caret {
+  color: var(--text-muted);
+}
+
+.unit-trail-here {
+  color: var(--text-secondary);
+}
+
+.unit-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.unit-heading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.unit-title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+}
+
+.unit-marks {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+/* The level, as a plain bordered mark. Not a status pill: a level is what this
+   thing is, not what state it is in, and the status colours are reserved. */
+.unit-level {
+  padding: var(--space-1) var(--space-3);
+  /* --border-strong reaches only 2.38:1 on the page surface, so the edge takes
+     --text-muted like every other bounded shape here: 4.19:1 light, 5.73:1 dark. */
+  border: 1px solid var(--text-muted);
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+  font-size: var(--text-sm);
+  /* 14.57:1 light, 16.05:1 dark on the sunken surface. */
+  color: var(--text-primary);
+}
+
+.unit-code {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+}
+
+/* 7.18:1 light, 9.36:1 dark on the page surface. */
+.unit-level-note {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  max-width: 46rem;
+}
+
+.unit-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.unit-panel {
+  background: var(--surface-raised);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-container);
+  overflow: hidden;
+}
+
+.unit-panel-title {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-default);
+  background: var(--surface-sunken);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+}
+
+.unit-panel-body-padded {
+  padding: var(--space-4);
+}
+
+.unit-meta {
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.unit-id {
+  overflow-wrap: anywhere;
+}
+
+.unit-skeleton {
+  display: grid;
+  gap: var(--space-4);
+}
+
+@media (max-width: 60rem) {
+  .unit-panel-body {
+    overflow-x: auto;
+  }
+}

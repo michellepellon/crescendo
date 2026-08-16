@@ -31,12 +31,16 @@ export function Field({ label, helper, error, required = false, children }: Fiel
 
   return (
     <div className="field">
+      {/* The separator is a text node between the spans, not a leading space
+          inside one. Accessible-name computation trims each node before joining
+          them, so a space tucked inside the span disappears and the name comes
+          out as "Level(required)". */}
       <label className="field-label" htmlFor={id}>
-        {label}
+        {label}{' '}
         {required ? (
-          <span className="field-required"> (required)</span>
+          <span className="field-required">(required)</span>
         ) : (
-          <span className="field-optional"> (optional)</span>
+          <span className="field-optional">(optional)</span>
         )}
       </label>
 

@@ -63,6 +63,18 @@ export function formatTimestamp(value: string | null): string {
   })
 }
 
+/**
+ * An instant reduced to the reader's own calendar day. For a column where the
+ * clock time is noise and the question being asked is "which of these changed
+ * in June", the time of day is four extra characters that answer nothing.
+ */
+export function formatDay(value: string | null): string {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+}
+
 /** 24-hour storage, shown the way the local staff read a clock. */
 export function formatTime(value: string): string {
   const parts = /^(\d{2}):(\d{2})$/.exec(value)

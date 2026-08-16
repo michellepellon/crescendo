@@ -18,6 +18,79 @@ export interface ClinicStatus {
   retired_at: string | null
 }
 
+/**
+ * Reference data from GET /v1/org-unit-types. The ladder of levels is
+ * configuration in exactly the way clinic statuses are, so no screen may name a
+ * level: labels come from `label` and behaviour comes from the flags. `depth`
+ * fixes where a level sits, which is what makes an invalid parent a thing the
+ * UI can refuse to offer rather than a thing it has to validate.
+ */
+export interface OrgUnitType {
+  code: string
+  label: string
+  description: string | null
+  display_order: number
+  depth: number
+  is_root: boolean
+  requires_parent: boolean
+  can_contain_units: boolean
+  can_contain_clinics: boolean
+  allows_leader: boolean
+  counts_toward_rollup: boolean
+  is_scope_assignable: boolean
+  retired_at: string | null
+}
+
+export interface OrgUnit {
+  id: string
+  unit_type: string
+  name: string
+  code: string | null
+  parent_id: string | null
+  /**
+   * Ancestor ids including this one, slash-delimited and slash-terminated:
+   * "/orgId/areaId/marketId/". Ids, not names, so a breadcrumb is resolved
+   * against the collection rather than read straight out of the string.
+   */
+  path: string
+  depth: number
+  is_root: boolean
+  retired_at: string | null
+  created_at: string
+  updated_at: string
+  version: number
+}
+
+/** What a create sends. The server owns everything derived from the parent. */
+export interface OrgUnitCreate {
+  unit_type: string
+  name: string
+  code?: string | null
+  parent_id: string | null
+  effective_from?: string | null
+}
+
+/**
+ * One row of a unit's placement history: which parent it sat under, from when,
+ * and whether the row was later corrected away. Moves and retirement both leave
+ * the history intact, which is the whole reason placements exist as records
+ * rather than as a parent column that gets overwritten.
+ */
+export interface Placement {
+  id: string
+  subject_kind: string
+  subject_id: string
+  parent_id: string | null
+  effective_from: string
+  effective_to: string | null
+  recorded_at: string
+  recorded_by: string
+  /** Set when this row was a mistake that has been corrected, not when it ended. */
+  superseded_at: string | null
+  superseded_by: string | null
+  note: string | null
+}
+
 export interface ClinicHours {
   day: DayOfWeek
   opens: string
