@@ -59,25 +59,61 @@
 #   4. ALTER COLUMN ... TYPE fails if an incompatible value has *ever* been in
 #      the column, even if it was deleted. Row-group statistics remember.
 #
-#   5. Foreign keys do not cascade. ON DELETE CASCADE parses but is ignored,
-#      and the delete then fails as if it were RESTRICT. A referenced table
-#      cannot be dropped while a referencing table exists — which means
-#      rebuilding a *parent* table is a three-step dance: rebuild the child
-#      without its FK, rebuild the parent, rebuild the child with the FK.
-#      Design lookup tables with every column they will ever need.
+#   5. Foreign keys do not cascade. ON DELETE CASCADE parses but is ignored on
+#      an ordinary FK and the delete then fails as if it were RESTRICT; on a
+#      SELF-referencing FK it is a hard parser error. A referenced table cannot
+#      be dropped while a referencing table exists — which means rebuilding a
+#      *parent* table is a three-step dance: rebuild the child without its FK,
+#      rebuild the parent, rebuild the child with the FK.
 #
-# The upshot: the table rebuild is the normal migration in DuckDB, not the
-# exception. See 002 for the pattern, with the guard and verify that make it
-# safe to re-run.
+#      Measured, so the advice is not stricter than the truth: a plain nullable
+#      ADD COLUMN on a referenced table DOES work. It is NOT NULL adds, drops,
+#      renames and type changes that need the dance. Design lookup tables with
+#      every column they will ever need anyway, because a column you cannot add
+#      without three rebuilds is one you will not add.
 #
-#   DROP TABLE IF EXISTS t__new;           -- clear an aborted prior attempt
-#   CREATE TABLE t__new (...);             -- new shape, all constraints inline
-#   INSERT INTO t__new SELECT ... FROM t;  -- explicit column list, never *
+#      A self-referencing FK is a special case worth avoiding outright. It makes
+#      an interior node un-re-parentable: UPDATE t SET parent_id = ... is
+#      refused whenever the row has children, INCLUDING a no-op that writes back
+#      the value already there. A multi-level tree also cannot be loaded in one
+#      INSERT, even parent-first. For a hierarchy, keep parent_id as a plain
+#      column and enforce the reference in the application with an integrity
+#      view as the compensating control.
+#
+#   6. ALTER TABLE ... RENAME TO leaves a stale foreign-key dependency behind.
+#      DuckDB records a parent's dependents under the child's *creation* name
+#      and never updates it, so renaming a rebuilt table into place leaves the
+#      parent believing a table that no longer exists still references it. The
+#      record is written to disk and survives a reconnect, and nothing goes
+#      wrong until somebody tries to drop or restructure the parent -- typically
+#      a migration or two later, looking entirely unrelated.
+#
+#      Since the rebuild is the normal migration here, the obvious pattern would
+#      poison a little more of the schema every time it ran. So: NEVER RENAME.
+#      A table is always created under the name it keeps.
+#
+# -----------------------------------------------------------------------------
+# THE REBUILD PATTERN
+#
+# The upshot of all of the above: the table rebuild is the normal migration in
+# DuckDB, not the exception. The scratch table holds the rows while the real one
+# is recreated under its own name.
+#
+#   DROP TABLE IF EXISTS t__copy;             -- clear an aborted prior attempt
+#   CREATE TABLE t__copy (...);               -- no constraints; it is a buffer
+#   INSERT INTO t__copy SELECT ... FROM t;    -- explicit column list, never *
 #   DROP TABLE t;
-#   ALTER TABLE t__new RENAME TO t;
+#   CREATE TABLE t (...);                     -- new shape, all constraints inline
+#   INSERT INTO t SELECT ... FROM t__copy;    -- explicit column list, never *
+#   DROP TABLE t__copy;
 #
-# ALTER TABLE respects transactional semantics, so the whole rebuild commits or
-# rolls back as a unit.
+# It copies twice, which costs roughly 15ms per 5,000 rows each way. That buys a
+# schema where no ghost dependency is ever recorded. Do not be tempted back to
+# CREATE-DROP-RENAME by the saving; see item 6, and see
+# test/integration/table_rebuild_test.rb, which pins both behaviours.
+#
+# DDL respects transactional semantics, so the whole rebuild commits or rolls
+# back as a unit.
 # =============================================================================
 
 require 'duckdb'
