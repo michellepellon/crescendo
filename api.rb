@@ -261,13 +261,20 @@ class API < Roda
   # them here keeps every route from repeating the same three rescues, and keeps
   # the distinction the caller cares about: a wrong parent is the client's
   # mistake to fix, a lost race is not.
-  def with_org_errors
+  # `destination` names the member the caller actually sent. A unit moves to a
+  # parent_id and a clinic moves to an org_unit_id -- the same rule, the same
+  # code, a different name on the wire -- and a pointer naming a member the
+  # request never carried is worse than no pointer at all, because a client will
+  # render the error against a field that does not exist and show nothing.
+  def with_org_errors(destination: '/parent_id')
     yield
-  rescue Org::WrongDepth, Org::Cycle => e
-    validation_problem!([{ pointer: '/parent_id', detail: e.message }])
+  rescue Org::WrongDepth, Org::Cycle, Org::BadDestination => e
+    validation_problem!([{ pointer: destination, detail: e.message }])
   rescue Org::NotAMove => e
     validation_problem!([{ pointer: '/effective_from', detail: e.message }])
   rescue Org::Error => e
+    # Deliberately pointerless: what is left covers failures that are about no
+    # single member, such as an unknown unit type or a correction with no reason.
     problem!(:validation_error, detail: e.message)
   rescue Store::Conflict => e
     problem!(:conflict, detail: e.message)
@@ -822,6 +829,41 @@ class API < Roda
           existing = Store.find_clinic(id)
           etag = existing && Conditional.clinic_etag(existing[:version])
 
+          # Placing a clinic in the tree is its own route with its own capability,
+          # for the same reason moving an org unit is: it is the only writer of
+          # org_unit_id, which is a cache of the placement record. It also
+          # changes who will be able to see this clinic once scoping lands,
+          # which is a different kind of act from correcting its phone number.
+          r.post 'move' do
+            require_capability!(:can_move_clinics)
+            problem!(:not_found, detail: "No clinic with id #{id}.") unless existing
+            enforce_preconditions!(current_etag: etag, require_if_match: true)
+
+            _raw, parsed = parse_body!(JSON_TYPE)
+            effective_from = parse_date!(parsed['effective_from'], '/effective_from') || Date.today
+
+            with_org_errors(destination: '/org_unit_id') do
+              Org.place_clinic!(id, parsed['org_unit_id'], effective_from: effective_from,
+                                    recorded_by: current_user[:id])
+            end
+
+            moved = Store.find_clinic(id)
+            response['etag'] = Conditional.clinic_etag(moved[:version])
+            json!(200, Clinic.render(moved))
+          end
+
+          # Where this clinic has sat, and when. The single-subject question the
+          # temporal record exists to answer; there is deliberately no `as_of`
+          # on the collection, which would make every pagination and caching
+          # interaction temporal for a question nobody asked.
+          r.get 'placements' do
+            require_capability!(:can_read_clinics)
+            problem!(:not_found, detail: "No clinic with id #{id}.") unless existing
+
+            json!(200, { 'data' => Org.placements(id, include_superseded: r.params['include_superseded'] == 'true')
+                                      .map { |placement| render_placement(placement) } })
+          end
+
           r.get true do
             require_capability!(:can_read_clinics)
             problem!(:not_found, detail: "No clinic with id #{id}.") unless existing
@@ -875,9 +917,20 @@ class API < Roda
 
             _raw, patch = parse_body!(PATCH_TYPE)
 
+            # Checked against the patch, not the merge. A client that sends
+            # org_unit_id here is asking for a move, and the move has its own
+            # route; dropping it silently would leave them believing the clinic
+            # had been reassigned. PUT already answers this the same way.
+            supplied = Clinic.server_key_errors(patch)
+            validation_problem!(supplied) unless supplied.empty?
+
             current = Clinic.render(existing)
             merged = Clinic.merge_patch(current, patch)
-            attrs = symbolize(merged.reject { |k, _| %w[id created_at updated_at version].include?(k) })
+            # Derived from Clinic::SERVER_KEYS rather than listed here. render
+            # emits every column including the server-owned ones, so this strip
+            # has to know exactly which they are -- and a hardcoded list silently
+            # went stale the moment org_unit_id was added.
+            attrs = symbolize(merged.reject { |k, _| Clinic::SERVER_KEYS.include?(k.to_sym) })
 
             errors = Clinic.validate(attrs, status_index: status_index)
             validation_problem!(errors) unless errors.empty?
@@ -906,6 +959,13 @@ class API < Roda
             rescue Store::StaleWrite
               problem!(:precondition_failed,
                        detail: 'The resource changed while this request was in flight. Re-read it and retry.')
+            rescue Store::Conflict => e
+              # Reachable only because deleting a clinic became a transaction
+              # when it started removing the placement history with it. Two
+              # concurrent deletes can now collide on the rows themselves rather
+              # than one simply losing the version check, and that is a lost race
+              # rather than a broken request.
+              problem!(:conflict, detail: e.message)
             end
 
             response.status = 204
@@ -946,7 +1006,20 @@ class API < Roda
             problem!(:invalid_parameter, detail: "status must be a known clinic status code. See #{BASE_URL}/#{API_VERSION}/clinic-statuses.")
           end
 
-          rows, more = Store.list_clinics(after: cursor, limit: limit, status: status_filter)
+          # Filtering by a unit takes everything beneath it, not just clinics
+          # hanging directly off it, so asking for an area answers with the
+          # area's clinics rather than none.
+          org_unit = r.params['org_unit']
+          org_path = nil
+          if org_unit
+            unit = Org.find(org_unit)
+            problem!(:invalid_parameter, detail: 'org_unit must be the id of an organization unit.') if unit.nil?
+
+            org_path = unit[:path]
+          end
+
+          rows, more = Store.list_clinics(after: cursor, limit: limit, status: status_filter,
+                                          org_path: org_path)
           etag = Conditional.collection_etag(rows)
 
           enforce_preconditions!(current_etag: etag, safe_method: true)
@@ -954,6 +1027,9 @@ class API < Roda
           base_query = {}
           base_query['limit'] = limit unless limit == DEFAULT_LIMIT
           base_query['status'] = status_filter if status_filter
+          # Without this, following a next link would drop the filter and page
+          # two would quietly contain clinics page one had excluded.
+          base_query['org_unit'] = org_unit if org_unit
 
           links = { 'self' => url_for("/#{API_VERSION}/clinics", base_query.merge(cursor ? { 'cursor' => cursor } : {})) }
           links['first'] = url_for("/#{API_VERSION}/clinics", base_query)

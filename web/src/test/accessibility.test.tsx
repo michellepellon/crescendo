@@ -13,6 +13,7 @@ import {
   baseRoutes,
   jsonResponse,
   makeClinic,
+  makeClinicPlacement,
   makePlacement,
   mockFetch,
   orgRoutes,
@@ -62,6 +63,7 @@ describe('keyboard operation', () => {
   it('puts a skip link first, before the navigation', async () => {
     mockFetch([
       ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
       { path: '/v1/clinics', respond: () => jsonResponse({ data: [makeClinic()] }) },
     ])
     const user = userEvent.setup()
@@ -76,6 +78,7 @@ describe('keyboard operation', () => {
   it('drives the status filter entirely from the keyboard', async () => {
     const fetchMock = mockFetch([
       ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
       { path: '/v1/clinics', respond: () => jsonResponse({ data: [makeClinic()] }) },
     ])
     const user = userEvent.setup()
@@ -111,9 +114,14 @@ describe('keyboard operation', () => {
     const clinic = makeClinic()
     mockFetch([
       ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
       {
         path: `/v1/clinics/${clinic.id}`,
         respond: () => jsonResponse(clinic, { headers: { ETag: '"7"' } }),
+      },
+      {
+        path: `/v1/clinics/${clinic.id}/placements`,
+        respond: () => jsonResponse({ data: [makeClinicPlacement()] }),
       },
     ])
     const user = userEvent.setup()
@@ -135,6 +143,7 @@ describe('signals that do not depend on colour', () => {
   it('spells out every status as text next to its shape', async () => {
     mockFetch([
       ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
       {
         path: '/v1/clinics',
         respond: () =>
@@ -159,6 +168,7 @@ describe('signals that do not depend on colour', () => {
   it('marks the current section with aria-current, not just a tint', async () => {
     mockFetch([
       ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
       { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
     ])
 
@@ -171,6 +181,7 @@ describe('signals that do not depend on colour', () => {
   it('gives the table a caption and scoped headers', async () => {
     mockFetch([
       ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
       { path: '/v1/clinics', respond: () => jsonResponse({ data: [makeClinic()] }) },
     ])
 
@@ -268,6 +279,7 @@ describe('the organization hierarchy', () => {
         respond: () => jsonResponse(retired, { headers: { ETag: '"2"' } }),
       },
       { path: `/v1/org-units/${DENVER_ID}/placements`, respond: () => jsonResponse({ data: [] }) },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
     ])
 
     renderApp(`/organization/${DENVER_ID}`)
@@ -284,6 +296,7 @@ describe('the organization hierarchy', () => {
         path: `/v1/org-units/${HOUSTON_ID}`,
         respond: () => jsonResponse(orgUnit(HOUSTON_ID), { headers: { ETag: '"3"' } }),
       },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
       {
         path: `/v1/org-units/${HOUSTON_ID}/placements`,
         respond: () =>
@@ -312,6 +325,7 @@ describe('the organization hierarchy', () => {
         respond: () => jsonResponse(orgUnit(HOUSTON_ID), { headers: { ETag: '"3"' } }),
       },
       { path: `/v1/org-units/${HOUSTON_ID}/placements`, respond: () => jsonResponse({ data: [] }) },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
     ])
 
     renderApp(`/organization/${HOUSTON_ID}`)
@@ -329,6 +343,7 @@ describe('the organization hierarchy', () => {
         respond: () => jsonResponse(orgUnit(HOUSTON_ID), { headers: { ETag: '"3"' } }),
       },
       { path: `/v1/org-units/${HOUSTON_ID}/placements`, respond: () => jsonResponse({ data: [] }) },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
     ])
     const user = userEvent.setup()
 
@@ -397,6 +412,7 @@ describe('the organization hierarchy', () => {
         respond: () => jsonResponse(orgUnit(GULF_COAST_ID), { headers: { ETag: '"2"' } }),
       },
       { path: `/v1/org-units/${GULF_COAST_ID}/placements`, respond: () => jsonResponse({ data: [] }) },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
     ])
 
     renderApp(`/organization/${GULF_COAST_ID}`)
@@ -410,6 +426,7 @@ describe('the theme choice', () => {
   it('stamps the root element and remembers the decision', async () => {
     mockFetch([
       ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
       { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
     ])
     const user = userEvent.setup()
@@ -425,5 +442,126 @@ describe('the theme choice', () => {
 
     expect(document.documentElement).toHaveAttribute('data-theme', 'dark')
     expect(localStorage.getItem('crescendo.theme')).toBe('dark')
+  })
+})
+
+/*
+ * Where a clinic sits is navigation, and the move that changes it is a dialog.
+ * Both have to announce what they are: a trail with no name is a list of links
+ * with no reason, and a filter with no name is a combobox that reads as "blank".
+ */
+describe('a clinic in the organization', () => {
+  function clinicRoutes(clinic = makeClinic()) {
+    return [
+      ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
+      {
+        path: `/v1/clinics/${clinic.id}`,
+        respond: () => jsonResponse(clinic, { headers: { ETag: '"7"' } }),
+      },
+      {
+        path: `/v1/clinics/${clinic.id}/placements`,
+        respond: () => jsonResponse({ data: [makeClinicPlacement()] }),
+      },
+    ]
+  }
+
+  it('names the trail and reaches every step of it with the tab key', async () => {
+    const clinic = makeClinic()
+    mockFetch(clinicRoutes(clinic))
+
+    renderApp(`/clinics/${clinic.id}`)
+    await screen.findByRole('heading', { name: 'Cedar Park Center' })
+
+    const trail = screen.getByRole('navigation', { name: /where this clinic sits/i })
+    const steps = within(trail).getAllByRole('link')
+    expect(steps).toHaveLength(3)
+    for (const step of steps) {
+      expect(step).toHaveAccessibleName()
+      expect(step).not.toHaveAttribute('tabindex')
+    }
+  })
+
+  it('returns focus to the button that opened the move dialog', async () => {
+    const clinic = makeClinic()
+    mockFetch(clinicRoutes(clinic))
+    const user = userEvent.setup()
+
+    renderApp(`/clinics/${clinic.id}`)
+    const trigger = await screen.findByRole('button', { name: /^move$/i })
+
+    await user.click(trigger)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.contains(document.activeElement)).toBe(true)
+
+    await user.click(within(dialog).getByRole('button', { name: /cancel/i }))
+    expect(trigger).toHaveFocus()
+  })
+
+  it('separates the required marker from the label in the move dialog', async () => {
+    const clinic = makeClinic()
+    mockFetch(clinicRoutes(clinic))
+    const user = userEvent.setup()
+
+    renderApp(`/clinics/${clinic.id}`)
+    await user.click(await screen.findByRole('button', { name: /^move$/i }))
+    const dialog = await screen.findByRole('dialog')
+
+    // Not "New home(required)": the separator is a text node between the spans.
+    expect(within(dialog).getByRole('combobox', { name: 'New home (required)' })).toBeInTheDocument()
+    expect(within(dialog).getByLabelText(/effective from \(optional\)/i)).toBeInTheDocument()
+  })
+
+  it('gives both list filters a name and drives the organization one by keyboard', async () => {
+    mockFetch([
+      ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [makeClinic()] }) },
+    ])
+    const user = userEvent.setup()
+
+    renderApp('/clinics')
+    await screen.findByRole('heading', { name: 'Clinics' })
+
+    const filters = screen.getAllByRole('combobox')
+    expect(filters).toHaveLength(2)
+    for (const filter of filters) {
+      expect(filter).toHaveAccessibleName()
+    }
+
+    const place = screen.getByRole('combobox', { name: /filter by part of the organization/i })
+    expect(place).toHaveAccessibleDescription(/everything below the unit you choose/i)
+
+    await waitFor(() => {
+      place.focus()
+      expect(place).toHaveFocus()
+    })
+    await user.keyboard('{ArrowDown}')
+    expect(await screen.findByRole('listbox')).toBeInTheDocument()
+  })
+
+  it('gives the clinics under a unit a caption and headers on both axes', async () => {
+    mockFetch([
+      ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
+      {
+        path: `/v1/org-units/${HOUSTON_ID}`,
+        respond: () =>
+          jsonResponse(
+            ORG_UNITS.find((unit) => unit.id === HOUSTON_ID),
+            { headers: { ETag: '"3"' } },
+          ),
+      },
+      { path: `/v1/org-units/${HOUSTON_ID}/placements`, respond: () => jsonResponse({ data: [] }) },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [makeClinic()] }) },
+    ])
+
+    renderApp(`/organization/${HOUSTON_ID}`)
+
+    const table = await screen.findByRole('table', { name: /clinics in houston/i })
+    for (const header of within(table).getAllByRole('columnheader')) {
+      expect(header).toHaveAttribute('scope', 'col')
+    }
+    expect(within(table).getAllByRole('rowheader')[0]).toHaveAttribute('scope', 'row')
   })
 })

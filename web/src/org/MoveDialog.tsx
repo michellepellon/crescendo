@@ -1,32 +1,42 @@
-// ABOUTME: Moving a unit to a different parent, as its own action with its own confirmation.
+// ABOUTME: Moving a unit or a clinic to a different home, as its own action with its own confirmation.
 // ABOUTME: Only destinations that are actually legal are offered, so the invalid move cannot be asked for.
 
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
-import { ancestorsOf, possibleNewParents, typeLabel } from '../lib/orgUnits'
+import { ancestorsOf, possibleClinicParents, possibleNewParents, typeLabel } from '../lib/orgUnits'
 import { formatDate } from '../lib/format'
-import type { OrgUnit, OrgUnitType } from '../lib/types'
+import type { Clinic, OrgUnit, OrgUnitType } from '../lib/types'
 import { Button } from '../components/Button/Button'
 import { SelectField } from '../components/Field/SelectField'
 import { TextField } from '../components/Field/TextField'
 import './MoveDialog.css'
 
 /*
- * A move is not an edit, so this is not a field in the rename form. The API
- * draws the same line: `parent_id` is refused by PATCH and only the move
- * endpoint will change it, because where something sat is a dated fact that
- * leaves a placement behind rather than a column that gets overwritten.
+ * A move is not an edit, so this is not a field in the rename or the clinic
+ * form. The API draws the same line for both subjects: `parent_id` is refused by
+ * PATCH on a unit and `org_unit_id` is refused by every write on a clinic, and
+ * only the move endpoint will change either, because where something sat is a
+ * dated fact that leaves a placement behind rather than a column that gets
+ * overwritten.
+ *
+ * One dialog serves both because the decision is the same one: pick a legal
+ * home, say from when. What differs is which homes are legal, and that is the
+ * only thing the subject decides here.
  *
  * The destination list is filtered rather than validated. A unit can only sit
- * one level under a parent that accepts units, and it can never move inside its
- * own subtree, so those destinations are simply absent from the choices. The
- * confirmation below the field then restates the move in a whole sentence,
- * because "Mountain West" alone does not say what is about to happen to whom.
+ * one level under a parent that accepts units and can never move inside its own
+ * subtree; a clinic can only sit under a level whose can_contain_clinics says
+ * so. Those destinations are simply absent from the choices. The confirmation
+ * below the field then restates the move in a whole sentence, because "Mountain
+ * West" alone does not say what is about to happen to whom.
  */
 
+/** Which record is moving. Everything the dialog says is derived from this. */
+export type MoveSubject = { kind: 'unit'; unit: OrgUnit } | { kind: 'clinic'; clinic: Clinic }
+
 interface MoveDialogProps {
-  unit: OrgUnit
+  subject: MoveSubject
   /** The whole collection, for working out where this may go and naming it. */
   units: OrgUnit[]
   types: OrgUnitType[]
@@ -36,11 +46,22 @@ interface MoveDialogProps {
   pending: boolean
   /** A failed attempt, shown inside the dialog rather than behind it. */
   error?: ReactNode
+  /** Server messages that belong on a control rather than in the banner. */
+  fieldErrors?: { destination?: string | undefined; effectiveFrom?: string | undefined }
   onConfirm: (parentId: string, effectiveFrom: string) => void
 }
 
+// The server refuses a date it has not reached yet: the subject's parent is a
+// cache of the placement open now, so recording a move that has not happened
+// would make that cache describe a tree nobody is working in. Bounding the
+// picker states the rule where the choice is made, instead of letting the user
+// pick a date and then explaining why it was rejected.
+function today() {
+  return new Date().toISOString().slice(0, 10)
+}
+
 export function MoveDialog({
-  unit,
+  subject,
   units,
   types,
   open,
@@ -48,6 +69,7 @@ export function MoveDialog({
   trigger,
   pending,
   error,
+  fieldErrors,
   onConfirm,
 }: MoveDialogProps) {
   const [parentId, setParentId] = useState('')
@@ -62,9 +84,24 @@ export function MoveDialog({
     }
   }, [open])
 
-  const destinations = possibleNewParents(unit, units, types)
+  const name = subject.kind === 'unit' ? subject.unit.name : subject.clinic.name
+  const currentParentId =
+    subject.kind === 'unit' ? subject.unit.parent_id : subject.clinic.org_unit_id
+  const currentParent = units.find((candidate) => candidate.id === currentParentId)
+
+  /*
+   * A clinic that has never been placed is a real state rather than an error,
+   * and the words have to differ: it is not moving out of anywhere, so
+   * "Move it out of X" would be describing something that never happened.
+   */
+  const placed = currentParent !== undefined
+
+  const destinations =
+    subject.kind === 'unit'
+      ? possibleNewParents(subject.unit, units, types)
+      : possibleClinicParents(units, types).filter((candidate) => candidate.id !== currentParentId)
+
   const chosen = destinations.find((candidate) => candidate.id === parentId)
-  const currentParent = units.find((candidate) => candidate.id === unit.parent_id)
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -77,31 +114,30 @@ export function MoveDialog({
             if (pending) event.preventDefault()
           }}
         >
-          <Dialog.Title className="dialog-title">Move {unit.name}</Dialog.Title>
+          <Dialog.Title className="dialog-title">
+            {placed ? 'Move' : 'Place'} {name}
+          </Dialog.Title>
           <Dialog.Description className="dialog-description">
             {currentParent
-              ? `${unit.name} sits inside ${currentParent.name} today. Moving it records the change with a date, so the old placement stays in its history.`
-              : 'Moving this unit records the change with a date, so the old placement stays in its history.'}
+              ? `${name} sits inside ${currentParent.name} today. Moving it records the change with a date, so the old placement stays in its history.`
+              : `${name} does not sit inside anything yet. Placing it records the change with a date, so its history starts from the day you choose.`}
           </Dialog.Description>
 
           {destinations.length === 0 ? (
             /* No article in front of the level's label. "A Area" is what naming
                a level from reference data does to a hand-written sentence, and
                "this Area" reads correctly whatever an administrator calls it. */
-            <p className="move-dialog-nowhere">
-              There is nowhere else for this to go. Every unit that could hold this{' '}
-              {typeLabel(types, unit.unit_type)} is either its current home already or sits inside
-              it. Add another one first, then come back.
-            </p>
+            <p className="move-dialog-nowhere">{describeNowhere(subject, types)}</p>
           ) : (
             <div className="move-dialog-fields">
               <SelectField
-                label="New home"
+                label={placed ? 'New home' : 'Home'}
                 required
                 value={parentId}
                 onValueChange={setParentId}
-                placeholder="Choose where it moves to"
+                placeholder={placed ? 'Choose where it moves to' : 'Choose where it goes'}
                 disabled={pending}
+                error={fieldErrors?.destination}
                 options={destinations.map((candidate) => ({
                   value: candidate.id,
                   label: candidate.name,
@@ -114,15 +150,25 @@ export function MoveDialog({
                 type="date"
                 data
                 value={effectiveFrom}
+                max={today()}
                 disabled={pending}
-                helper="The date the move takes effect. Leave it blank for today."
+                error={fieldErrors?.effectiveFrom}
+                helper={
+                  placed
+                    ? 'The date the move takes effect, not in the future. Leave it blank for today.'
+                    : 'The date the placement takes effect, not in the future. Leave it blank for today.'
+                }
                 onChange={(event) => setEffectiveFrom(event.target.value)}
               />
 
               <p className="move-dialog-summary" aria-live="polite">
                 {chosen
-                  ? `${unit.name} moves ${currentParent ? `out of ${currentParent.name} and ` : ''}into ${chosen.name}, effective ${effectiveFrom ? formatDate(effectiveFrom) : 'today'}.`
-                  : 'Choose a new home to see what will change.'}
+                  ? placed
+                    ? `${name} moves out of ${currentParent.name} and into ${chosen.name}, effective ${effectiveFrom ? formatDate(effectiveFrom) : 'today'}.`
+                    : `${name} is placed inside ${chosen.name}, effective ${effectiveFrom ? formatDate(effectiveFrom) : 'today'}.`
+                  : placed
+                    ? 'Choose a new home to see what will change.'
+                    : 'Choose a home to see what will change.'}
               </p>
             </div>
           )}
@@ -142,12 +188,12 @@ export function MoveDialog({
                 variant="primary"
                 disabled={!chosen}
                 pending={pending}
-                pendingLabel="Moving"
+                pendingLabel={placed ? 'Moving' : 'Placing'}
                 onClick={() => {
                   if (chosen) onConfirm(chosen.id, effectiveFrom)
                 }}
               >
-                Move it
+                {placed ? 'Move it' : 'Place it'}
               </Button>
             ) : null}
           </div>
@@ -155,6 +201,14 @@ export function MoveDialog({
       </Dialog.Portal>
     </Dialog.Root>
   )
+}
+
+/** Why there is no choice to make, in terms of the level that is missing. */
+function describeNowhere(subject: MoveSubject, types: OrgUnitType[]): string {
+  if (subject.kind === 'unit') {
+    return `There is nowhere else for this to go. Every unit that could hold this ${typeLabel(types, subject.unit.unit_type)} is either its current home already or sits inside it. Add another one first, then come back.`
+  }
+  return 'There is nowhere else for this clinic to go. Every unit at a level that can hold clinics is either its current home already or is retired. Ask an administrator to add one, then come back.'
 }
 
 /** "Area, inside Crescendo" -- enough to tell two similarly named units apart. */

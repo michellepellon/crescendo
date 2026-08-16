@@ -142,6 +142,104 @@ class StoreTransactionTest < StorageTest
     end
   end
 
+  # ---------------------------------------------------------------------------
+  # Leaving the block by a route that is not an exception
+  # ---------------------------------------------------------------------------
+  #
+  # These are the reason the unwind is `ensure` and not `rescue StandardError`.
+  # Each one skips the COMMIT, and under a rescue-based unwind each one also
+  # skips the ROLLBACK -- so the connection returns to the pool mid-transaction
+  # and poisons whichever unrelated request checks it out next. The assertion is
+  # always the same: after the exit, a fresh statement on that connection works.
+  #
+  # `pool.size` iterations because the poisoned connection is one of several and
+  # the next checkout need not be it.
+  # A table of its own, so the probe writes nothing a real constraint has an
+  # opinion about and a failure can only mean the transaction misbehaved.
+  def with_probe_table
+    Store.with { |con| con.query('CREATE OR REPLACE TABLE tx_probe (mark VARCHAR)') }
+    yield
+  ensure
+    Store.with { |con| con.query('DROP TABLE IF EXISTS tx_probe') }
+  end
+
+  def probe_marks
+    Store.with { |con| con.query('SELECT mark FROM tx_probe').to_a.flatten }
+  end
+
+  def assert_pool_is_usable
+    Store.pool.size.times do
+      assert_equal 1, Store.with { |con| con.query('SELECT 1').to_a.first.first }
+    end
+  end
+
+  # The one that actually happened: `return current if ...` as an early exit in
+  # a transaction block, which returns from the enclosing method and takes the
+  # COMMIT with it.
+  def returns_from_inside_a_transaction
+    Store.transaction do |con|
+      con.query("INSERT INTO tx_probe VALUES ('returned')")
+      return :left_early
+    end
+  end
+
+  def test_a_return_from_the_block_does_not_strand_the_transaction
+    with_probe_table do
+      assert_equal :left_early, returns_from_inside_a_transaction
+
+      assert_pool_is_usable
+      assert_empty probe_marks, 'an abandoned transaction must not have committed'
+    end
+  end
+
+  # Roda halts by throwing, so every problem! inside a transaction block takes
+  # this path. That is not hypothetical: the move route calls problem! between
+  # writes.
+  def test_a_throw_from_the_block_does_not_strand_the_transaction
+    with_probe_table do
+      caught = catch(:halt) do
+        Store.transaction do |con|
+          con.query("INSERT INTO tx_probe VALUES ('thrown')")
+          throw :halt, :halted
+        end
+      end
+
+      assert_equal :halted, caught
+      assert_pool_is_usable
+      assert_empty probe_marks
+    end
+  end
+
+  # Interrupt and NoMemoryError are not StandardErrors. A request timeout built
+  # on Thread#raise would arrive this way.
+  def test_a_non_standard_error_does_not_strand_the_transaction
+    with_probe_table do
+      assert_raises(NotImplementedError) do
+        Store.transaction do |con|
+          con.query("INSERT INTO tx_probe VALUES ('raised')")
+          raise NotImplementedError, 'not a StandardError'
+        end
+      end
+
+      assert_pool_is_usable
+      assert_empty probe_marks
+    end
+  end
+
+  # The ordinary case, kept beside the exotic ones so a regression that fixes
+  # the unwind by never committing is caught.
+  def test_the_block_result_is_returned_and_committed
+    with_probe_table do
+      result = Store.transaction do |con|
+        con.query("INSERT INTO tx_probe VALUES ('kept')")
+        :committed
+      end
+
+      assert_equal :committed, result
+      assert_equal ['kept'], probe_marks
+    end
+  end
+
   # A conflict is not a StaleWrite. One is a lost race nobody predicted and
   # retrying is reasonable; the other is an optimistic-concurrency check doing
   # exactly its job, and retrying without re-reading would be wrong.

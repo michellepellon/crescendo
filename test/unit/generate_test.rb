@@ -572,7 +572,12 @@ class DryRunTest < Minitest::Test
     assert_equal before, Store.count_clinics
   end
 
+  # The two commands are separate but the data is one thing, so this asserts the
+  # pair: seeding the tree and then the clinics leaves a database with no
+  # integrity violations at all. Order matters and is the documented order --
+  # docker-entrypoint.sh runs org first for exactly this reason.
   def test_insert_path_lands_exactly_what_build_produced
+    capture_io { Generator.org }
     expected = Generator.build(count: 40, seed: 77, statuses: Generator.load_statuses)
     capture_io { Generator.clinics(count: 40, seed: 77) }
 
@@ -580,7 +585,27 @@ class DryRunTest < Minitest::Test
 
     assert_equal expected.map { |c| c[:id] }, rows.map { |r| r[:id] }
     assert_equal expected.map { |c| c[:name] }, rows.map { |r| r[:name] }
+    refute(rows.any? { |r| r[:org_unit_id].nil? }, 'every seeded clinic is placed in a market')
     assert_equal 0, Store.integrity_violations
+  end
+
+  # Without the tree the clinics still land -- the generator does not refuse --
+  # but every one of them is reported as unplaced rather than silently accepted.
+  # That is the burndown list the nullable column exists to produce.
+  def test_clinics_without_a_tree_are_inserted_and_reported_as_unplaced
+    # Explicit, because the database is shared across this class and whichever
+    # test ran first may have planted a tree. Minitest randomises order, so
+    # "there happens not to be one" is not a precondition anything can rely on.
+    Store.with do |con|
+      con.query('DELETE FROM org_placements')
+      con.query('DELETE FROM org_units')
+    end
+
+    out, = capture_io { Generator.clinics(count: 5, seed: 77) }
+
+    assert_equal 5, Store.count_clinics
+    assert_includes out, 'unplaced'
+    assert_equal 5, Store.integrity_violations
   end
 end
 

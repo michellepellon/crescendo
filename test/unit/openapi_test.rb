@@ -324,6 +324,23 @@ class OpenAPIProblemDerivationTest < Minitest::Test
   # The type URI is the member clients branch on. Comparing against a body the
   # real builder produced is the only way to know the document is telling the
   # truth about it.
+  # readOnly in a request body means "the client must omit this". A required
+  # member that also says readOnly instructs a generator to drop the only field
+  # the request needs, and the flag arrives by inheritance from the response
+  # representation rather than by anyone writing it -- so it is worth pinning
+  # for every request schema, not just the one where it happened.
+  def test_no_required_request_member_is_marked_read_only
+    %w[ClinicInput ClinicMove OrgUnitInput OrgUnitMove Credentials].each do |name|
+      schema = DOCUMENT.dig('components', 'schemas', name)
+      next if schema.nil?
+
+      schema.fetch('required', []).each do |member|
+        refute schema.dig('properties', member, 'readOnly'),
+               "#{name}.#{member} is required but marked readOnly, so a generator would omit it"
+      end
+    end
+  end
+
   def test_documented_type_uris_are_the_ones_problem_actually_emits
     Problem::TYPES.each_key do |slug|
       _status, body = Problem.build(slug, instance: '/v1/clinics')
@@ -613,7 +630,7 @@ class OpenAPIRouteDriftTest < APITest
       addr_region: 'TX', addr_postal_code: '78701', addr_country: 'US',
       latitude: nil, longitude: nil, phone: '+15125550100', fax: nil,
       email: nil, hours: '[]', opened_on: Date.new(2026, 1, 1), closed_on: nil,
-      created_at: now, updated_at: now, version: 1
+      org_unit_id: nil, created_at: now, updated_at: now, version: 1
     }
   end
 
@@ -636,6 +653,8 @@ class OpenAPIRouteDriftTest < APITest
   def fixture_ids
     {
       "/#{API::API_VERSION}/clinics/{id}" => CLINIC_FIXTURE_ID,
+      "/#{API::API_VERSION}/clinics/{id}/move" => CLINIC_FIXTURE_ID,
+      "/#{API::API_VERSION}/clinics/{id}/placements" => CLINIC_FIXTURE_ID,
       "/#{API::API_VERSION}/org-units/{id}" => @org_unit_id,
       "/#{API::API_VERSION}/org-units/{id}/move" => @org_unit_id,
       "/#{API::API_VERSION}/org-units/{id}/placements" => @org_unit_id
@@ -702,6 +721,12 @@ class OpenAPIRouteDriftTest < APITest
   # it is contributed separately.
   ROUTE_LITERAL = /\br\.(?:on|is|get|post|put|patch|delete)\s+'([^']+)'/
 
+  # Check 3 matches segments, not paths, so it is blind to a new sub-route whose
+  # final segment is already in use elsewhere -- /clinics/{id}/move was invisible
+  # to it because /org-units/{id}/move had already contributed 'move'. Nothing
+  # extracted from Roda can fix that, since Roda exposes no route table. The
+  # expected-set check below is what actually catches it, which is why that list
+  # is written out by hand rather than derived from the document.
   def test_every_route_literal_in_the_source_appears_in_a_documented_path
     source = File.read(File.join(TestSupport::ROOT, 'api.rb'))
     literals = source.scan(ROUTE_LITERAL).flatten.uniq
@@ -730,6 +755,8 @@ class OpenAPIRouteDriftTest < APITest
       "put /#{API::API_VERSION}/clinics/{id}",
       "patch /#{API::API_VERSION}/clinics/{id}",
       "delete /#{API::API_VERSION}/clinics/{id}",
+      "post /#{API::API_VERSION}/clinics/{id}/move",
+      "get /#{API::API_VERSION}/clinics/{id}/placements",
       "get /#{API::API_VERSION}/org-unit-types",
       "get /#{API::API_VERSION}/org-units",
       "post /#{API::API_VERSION}/org-units",

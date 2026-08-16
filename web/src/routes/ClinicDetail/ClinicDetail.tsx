@@ -1,5 +1,5 @@
-// ABOUTME: The full clinic record, with edit and delete offered only to accounts that have them.
-// ABOUTME: Delete sends the ETag it read, so a record changed underneath is refused, not overwritten.
+// ABOUTME: The full clinic record, where it sits in the organization, and the actions each role has.
+// ABOUTME: Delete and move both send the ETag they read, so a record changed underneath is refused.
 
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -7,15 +7,25 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowClockwiseIcon,
   ArrowLeftIcon,
+  ArrowsOutCardinalIcon,
+  CaretRightIcon,
   PencilSimpleIcon,
   TrashIcon,
 } from '@phosphor-icons/react'
 import { useAuth } from '../../app/AuthProvider'
+import { useOrgUnitTypes } from '../../app/OrgUnitTypesProvider'
 import { useStatuses } from '../../app/StatusesProvider'
 import { ApiError } from '../../lib/api'
-import { deleteClinic, findStatus, getClinic } from '../../lib/clinics'
+import {
+  deleteClinic,
+  findStatus,
+  getClinic,
+  listClinicPlacements,
+  moveClinic,
+} from '../../lib/clinics'
+import { ancestorsOf, findUnit, listOrgUnits, orgUnitsPath } from '../../lib/orgUnits'
 import { can } from '../../lib/types'
-import type { Clinic } from '../../lib/types'
+import type { Clinic, OrgUnit, Placement } from '../../lib/types'
 import {
   addressLines,
   dayLabel,
@@ -26,6 +36,8 @@ import {
   formatTimestamp,
   timeZoneLabel,
 } from '../../lib/format'
+import { MoveDialog } from '../../org/MoveDialog'
+import { PlacementHistory } from '../../org/PlacementHistory'
 import { Button, LinkButton } from '../../components/Button/Button'
 import { Callout } from '../../components/Callout/Callout'
 import { ConfirmDialog } from '../../components/ConfirmDialog/ConfirmDialog'
@@ -33,17 +45,40 @@ import { StatusPill } from '../../components/StatusPill/StatusPill'
 import { Skeleton, SkeletonRegion } from '../../components/Skeleton/Skeleton'
 import './ClinicDetail.css'
 
+/** A refused write: a banner, or messages against the controls, never both. */
+interface MoveFailure {
+  banner: { title: string; detail: string; stale: boolean } | null
+  fields: { destination?: string | undefined; effectiveFrom?: string | undefined }
+}
+
 export function ClinicDetail() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
   const { user } = useAuth()
   const { statuses } = useStatuses()
+  const { types } = useOrgUnitTypes()
 
   const [clinic, setClinic] = useState<Clinic | null>(null)
   const [etag, setEtag] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [attempt, setAttempt] = useState(0)
+
+  /*
+   * The whole tree, retired units included. The trail resolves `path` ids
+   * against it, and a clinic in a market that has since been retired still has
+   * to say where it is rather than showing a gap.
+   */
+  const [units, setUnits] = useState<OrgUnit[]>([])
+  const [unitsFailed, setUnitsFailed] = useState(false)
+
+  const [placements, setPlacements] = useState<Placement[]>([])
+  const [placementsFailed, setPlacementsFailed] = useState(false)
+  const [includeSuperseded, setIncludeSuperseded] = useState(false)
+
+  const [moving, setMoving] = useState(false)
+  const [movePending, setMovePending] = useState(false)
+  const [moveFailure, setMoveFailure] = useState<MoveFailure | null>(null)
 
   const [confirming, setConfirming] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -76,11 +111,85 @@ export function ClinicDetail() {
     }
   }, [id, attempt])
 
+  /*
+   * The tree is its own request rather than part of the one above, because a
+   * clinic record that loaded is worth showing even if the organization did
+   * not. Everything the tree feeds -- the trail, the destinations, the names in
+   * the history -- degrades on its own.
+   */
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+
+    setUnitsFailed(false)
+
+    listOrgUnits(orgUnitsPath({ includeRetired: true }), controller.signal)
+      .then((found) => {
+        if (!active) return
+        setUnits(found)
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return
+        setUnits([])
+        setUnitsFailed(true)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [attempt])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+
+    setPlacementsFailed(false)
+
+    listClinicPlacements(id, { includeSuperseded }, controller.signal)
+      .then((found) => {
+        if (!active) return
+        setPlacements(found)
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return
+        setPlacements([])
+        setPlacementsFailed(true)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [id, includeSuperseded, attempt])
+
   useEffect(() => {
     document.title = clinic ? `${clinic.name} - Crescendo` : 'Clinic - Crescendo'
   }, [clinic])
 
   const reload = useCallback(() => setAttempt((current) => current + 1), [])
+
+  async function handleMove(orgUnitId: string, effectiveFrom: string) {
+    setMovePending(true)
+    setMoveFailure(null)
+    try {
+      await moveClinic(
+        id,
+        effectiveFrom
+          ? { org_unit_id: orgUnitId, effective_from: effectiveFrom }
+          : { org_unit_id: orgUnitId },
+        etag,
+      )
+      setMoving(false)
+      setMovePending(false)
+      // The move bumps the version, so the tag held here is now stale for any
+      // later write. Re-reading is not a refresh, it is what keeps edits legal.
+      reload()
+    } catch (caught) {
+      setMoveFailure(describeMoveFailure(caught))
+      setMovePending(false)
+    }
+  }
 
   async function handleDelete() {
     setDeleting(true)
@@ -135,10 +244,54 @@ export function ClinicDetail() {
   const status = findStatus(statuses, clinic.status)
   const canEdit = can(user, 'can_write_clinics')
   const canDelete = can(user, 'can_delete_clinics')
+  const canMove = can(user, 'can_move_clinics')
+
+  const home = findUnit(units, clinic.org_unit_id)
+  // The trail is the home plus everything above it, outermost first. Every step
+  // is a link: an ancestor is somewhere to go, and so is the home itself, which
+  // is where this clinic's neighbours are.
+  const trail = home ? [...ancestorsOf(home, units), home] : []
 
   return (
     <div className="detail">
       <BackLink />
+
+      {trail.length > 0 ? (
+        <nav aria-label="Where this clinic sits" className="detail-trail">
+          <ol className="detail-trail-list">
+            {trail.map((unit) => (
+              <li key={unit.id} className="detail-trail-step">
+                <Link to={`/organization/${unit.id}`} className="detail-trail-link">
+                  {unit.name}
+                </Link>
+                <CaretRightIcon
+                  size={12}
+                  weight="bold"
+                  aria-hidden="true"
+                  className="detail-trail-caret"
+                />
+              </li>
+            ))}
+          </ol>
+        </nav>
+      ) : clinic.org_unit_id !== null ? (
+        /* Placed, but the tree that names its home did not load. Saying nothing
+           would read as unplaced, which is a different fact about the record. */
+        <p className="detail-unplaced">
+          <span className="detail-unplaced-title">Where this clinic sits is unavailable.</span>{' '}
+          {unitsFailed
+            ? 'The organization could not be read just now, so the trail is missing. Everything else on this screen is current.'
+            : 'It is placed under a unit that is not in the organization, which an administrator should look at.'}
+        </p>
+      ) : (
+        /* Unplaced is a real state, not a failure: a clinic is created without a
+           home and given one deliberately. So it is stated, not alarmed about,
+           and the words say what it costs rather than that something is wrong. */
+        <p className="detail-unplaced">
+          <span className="detail-unplaced-title">Not in the organization yet.</span> It sits under
+          no unit, so it is left out of every list filtered by one.
+        </p>
+      )}
 
       <div className="detail-header">
         <div className="detail-heading">
@@ -151,8 +304,54 @@ export function ClinicDetail() {
           </div>
         </div>
 
-        {canEdit || canDelete ? (
+        {canEdit || canDelete || canMove ? (
           <div className="detail-actions">
+            {canMove ? (
+              <MoveDialog
+                subject={{ kind: 'clinic', clinic }}
+                units={units}
+                types={types}
+                open={moving}
+                onOpenChange={(open) => {
+                  setMoving(open)
+                  if (!open) setMoveFailure(null)
+                }}
+                trigger={
+                  <Button icon={<ArrowsOutCardinalIcon size={16} weight="bold" />}>
+                    {clinic.org_unit_id === null ? 'Place' : 'Move'}
+                  </Button>
+                }
+                pending={movePending}
+                fieldErrors={moveFailure?.fields}
+                error={
+                  moveFailure?.banner ? (
+                    <Callout
+                      tone="danger"
+                      title={moveFailure.banner.title}
+                      live
+                      action={
+                        moveFailure.banner.stale ? (
+                          <Button
+                            size="small"
+                            icon={<ArrowClockwiseIcon size={14} weight="bold" />}
+                            onClick={() => {
+                              setMoving(false)
+                              setMoveFailure(null)
+                              reload()
+                            }}
+                          >
+                            Reload this clinic
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      {moveFailure.banner.detail}
+                    </Callout>
+                  ) : null
+                }
+                onConfirm={handleMove}
+              />
+            ) : null}
             {canEdit ? (
               <LinkButton
                 to={`/clinics/${clinic.id}/edit`}
@@ -290,6 +489,34 @@ export function ClinicDetail() {
             </table>
           )}
         </Panel>
+
+        <Panel title="Placement history" wide body="plain">
+          {placementsFailed ? (
+            <Callout
+              tone="warning"
+              title="The history could not be loaded"
+              action={
+                <Button
+                  size="small"
+                  icon={<ArrowClockwiseIcon size={14} weight="bold" />}
+                  onClick={reload}
+                >
+                  Try again
+                </Button>
+              }
+            >
+              Everything else on this screen is current; only the history here is missing.
+            </Callout>
+          ) : (
+            <PlacementHistory
+              placements={placements}
+              units={units}
+              subjectKind="clinic"
+              includeSuperseded={includeSuperseded}
+              onIncludeSupersededChange={setIncludeSuperseded}
+            />
+          )}
+        </Panel>
       </div>
 
       <p className="detail-meta">
@@ -343,6 +570,92 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 function notFound(error: Error | null): boolean {
   return error instanceof ApiError && error.status === 404
+}
+
+/*
+ * A refused move, sorted into the place the reader can act on.
+ *
+ * A 422 is about a value in the dialog, so it belongs on the control that holds
+ * that value. Which control is not knowable in advance and cannot be assumed
+ * from the pointer either: verified against the running API, a destination at
+ * the wrong level comes back pointed at /parent_id, and an unknown unit comes
+ * back with no errors array at all. So /effective_from claims the date field and
+ * everything else lands on the destination, which is the only other thing that
+ * was sent. Anything that is not a 422 is about the request rather than a field,
+ * and gets the banner.
+ */
+function describeMoveFailure(error: unknown): MoveFailure {
+  if (error instanceof ApiError) {
+    if (error.status === 422) {
+      const fields = error.fieldErrors()
+      const effectiveFrom = fields['effective_from']
+      const destination = Object.entries(fields).find(([key]) => key !== 'effective_from')?.[1]
+      if (effectiveFrom || destination) return { banner: null, fields: { destination, effectiveFrom } }
+      return {
+        banner: null,
+        fields: { destination: error.problem.detail ?? error.problem.title },
+      }
+    }
+    if (error.isStale) {
+      return {
+        banner: {
+          title: 'Someone changed this clinic first',
+          detail:
+            'It was changed by someone else while this page was open, so it was not moved. Reload it, check the move still makes sense, and try again.',
+          stale: true,
+        },
+        fields: {},
+      }
+    }
+    if (error.status === 404) {
+      return {
+        banner: {
+          title: 'It was not moved',
+          detail:
+            'This clinic is no longer here, probably deleted by someone else. Go back to the list for the current records.',
+          stale: false,
+        },
+        fields: {},
+      }
+    }
+    if (error.status === 403) {
+      return {
+        banner: {
+          title: 'Your account cannot move clinics',
+          detail: 'Ask an administrator to move it, or to change what your account can do.',
+          stale: false,
+        },
+        fields: {},
+      }
+    }
+    if (error.status >= 500) {
+      return {
+        banner: {
+          title: 'It was not moved',
+          detail:
+            'The server could not complete the change. The failure has been logged; try again in a moment.',
+          stale: false,
+        },
+        fields: {},
+      }
+    }
+    return {
+      banner: {
+        title: 'It was not moved',
+        detail: error.problem.detail ?? error.problem.title,
+        stale: false,
+      },
+      fields: {},
+    }
+  }
+  return {
+    banner: {
+      title: 'It was not moved',
+      detail: 'Crescendo could not be reached. Check your connection and try again.',
+      stale: false,
+    },
+    fields: {},
+  }
 }
 
 function describeDeleteFailure(error: unknown): { title: string; detail: string } {

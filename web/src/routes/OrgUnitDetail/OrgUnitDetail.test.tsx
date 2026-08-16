@@ -16,6 +16,7 @@ import {
   baseRoutes,
   emptyResponse,
   jsonResponse,
+  makeClinic,
   makeOrgUnit,
   makePlacement,
   mockFetch,
@@ -23,7 +24,7 @@ import {
   problemResponse,
   renderApp,
 } from '../../test/helpers'
-import type { OrgUnit, Placement } from '../../lib/types'
+import type { Clinic, OrgUnit, Placement } from '../../lib/types'
 import type { Route } from '../../test/helpers'
 
 function unit(id: string): OrgUnit {
@@ -34,7 +35,12 @@ function unit(id: string): OrgUnit {
 
 function detailRoutes(
   id: string,
-  options: { etag?: string; placements?: Placement[]; extra?: Route[] } = {},
+  options: {
+    etag?: string
+    placements?: Placement[]
+    clinics?: Clinic[]
+    extra?: Route[]
+  } = {},
 ): Route[] {
   const target = unit(id)
   return [
@@ -48,6 +54,7 @@ function detailRoutes(
       path: `/v1/org-units/${id}/placements`,
       respond: () => jsonResponse({ data: options.placements ?? [] }),
     },
+    { path: '/v1/clinics', respond: () => jsonResponse({ data: options.clinics ?? [] }) },
     ...(options.extra ?? []),
   ]
 }
@@ -451,6 +458,7 @@ describe('retiring a unit', () => {
         respond: () => jsonResponse(retired, { headers: { ETag: '"2"' } }),
       },
       { path: `/v1/org-units/${NEW_ORLEANS_ID}/placements`, respond: () => jsonResponse({ data: [] }) },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
     ])
 
     renderApp(`/organization/${NEW_ORLEANS_ID}`)
@@ -510,6 +518,7 @@ describe('the placement history', () => {
         path: `/v1/org-units/${HOUSTON_ID}`,
         respond: () => jsonResponse(unit(HOUSTON_ID), { headers: { ETag: '"3"' } }),
       },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
       {
         path: `/v1/org-units/${HOUSTON_ID}/placements`,
         respond: (call) =>
@@ -561,6 +570,7 @@ describe('a unit that is not there', () => {
           }),
       },
       { path: `/v1/org-units/${HOUSTON_ID}/placements`, respond: () => jsonResponse({ data: [] }) },
+      { path: '/v1/clinics', respond: () => jsonResponse({ data: [] }) },
     ])
 
     renderApp(`/organization/${HOUSTON_ID}`)
@@ -568,5 +578,101 @@ describe('a unit that is not there', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(/that unit is not here/i)
     expect(alert).not.toHaveTextContent('404')
+  })
+})
+
+/*
+ * The clinics under a unit are the point of the unit. They come from the same
+ * subtree filter the clinic list uses, because an area holds no clinic directly
+ * and a question asked of the direct children would answer nothing.
+ */
+describe('the clinics under a unit', () => {
+  const HOUSTON_CLINIC = makeClinic({
+    id: '0192b000-0000-7000-8000-00000000000a',
+    name: 'Westheimer Center',
+    org_unit_id: HOUSTON_ID,
+    addr_locality: 'Houston',
+    addr_region: 'TX',
+    capacity: 40,
+  })
+
+  const NEW_ORLEANS_CLINIC = makeClinic({
+    id: '0192b000-0000-7000-8000-00000000000b',
+    name: 'Metairie Center',
+    status: 'planned',
+    org_unit_id: NEW_ORLEANS_ID,
+    addr_locality: 'Metairie',
+    addr_region: 'LA',
+    capacity: 24,
+  })
+
+  it('asks for the whole subtree, not the unit alone', async () => {
+    const fetchMock = mockFetch(
+      detailRoutes(GULF_COAST_ID, { clinics: [HOUSTON_CLINIC, NEW_ORLEANS_CLINIC] }),
+    )
+
+    renderApp(`/organization/${GULF_COAST_ID}`)
+
+    await screen.findByRole('heading', { name: 'Gulf Coast' })
+    await waitFor(() =>
+      expect(fetchMock.callsTo(new RegExp(`org_unit=${GULF_COAST_ID}`)).length).toBeGreaterThan(0),
+    )
+
+    const table = await screen.findByRole('table', { name: /clinics in gulf coast/i })
+    expect(within(table).getByRole('link', { name: 'Westheimer Center' })).toHaveAttribute(
+      'href',
+      `/clinics/${HOUSTON_CLINIC.id}`,
+    )
+    expect(within(table).getByRole('link', { name: 'Metairie Center' })).toBeInTheDocument()
+  })
+
+  it('counts them and hands the same question to the clinic list', async () => {
+    mockFetch(detailRoutes(GULF_COAST_ID, { clinics: [HOUSTON_CLINIC, NEW_ORLEANS_CLINIC] }))
+
+    renderApp(`/organization/${GULF_COAST_ID}`)
+
+    expect(await screen.findByText(/^2 clinics/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /see them in the clinic list/i })).toHaveAttribute(
+      'href',
+      `/clinics?org_unit=${GULF_COAST_ID}`,
+    )
+  })
+
+  it('says plainly when a unit has none, without calling it a failure', async () => {
+    mockFetch(detailRoutes(DENVER_ID, { clinics: [] }))
+
+    renderApp(`/organization/${DENVER_ID}`)
+
+    await screen.findByRole('heading', { name: 'Denver' })
+    expect(screen.getByText('No clinics here yet')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps a failure to the clinics alone, leaving the rest of the unit readable', async () => {
+    mockFetch([
+      ...baseRoutes(ADMINISTRATOR),
+      ...orgRoutes(),
+      {
+        path: `/v1/org-units/${HOUSTON_ID}`,
+        respond: () => jsonResponse(unit(HOUSTON_ID), { headers: { ETag: '"3"' } }),
+      },
+      { path: `/v1/org-units/${HOUSTON_ID}/placements`, respond: () => jsonResponse({ data: [] }) },
+      {
+        path: '/v1/clinics',
+        respond: () =>
+          problemResponse({
+            type: 'https://api.crescendoaba.com/problems/internal-error',
+            title: 'Internal Server Error',
+            status: 500,
+          }),
+      },
+    ])
+
+    renderApp(`/organization/${HOUSTON_ID}`)
+
+    expect(await screen.findByText(/the clinics could not be loaded/i)).toBeInTheDocument()
+    // The unit itself is still fully readable.
+    expect(screen.getByRole('heading', { name: 'Houston' })).toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: /where this unit sits/i })).toBeInTheDocument()
   })
 })

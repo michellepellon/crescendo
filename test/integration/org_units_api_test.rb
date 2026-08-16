@@ -16,11 +16,21 @@ module OrgFixtures
 
   # Built through the library rather than through POST, so a test whose subject
   # is reading does not fail because writing is broken.
+  # Backdated, which is both the realistic case -- a tree is recorded after it
+  # exists -- and what leaves room for a move dated today. A move must take
+  # effect after the current placement began, and it may not be dated in the
+  # future, so a fixture placed today can never be moved at all.
+  ESTABLISHED = (Date.today - 30)
+
   def build_tree!
-    @org = Org.create!(unit_type: 'organization', name: 'Crescendo', parent_id: nil)
-    @texas = Org.create!(unit_type: 'area', name: 'Texas', parent_id: @org[:id])
-    @arizona = Org.create!(unit_type: 'area', name: 'Arizona', parent_id: @org[:id])
-    @austin = Org.create!(unit_type: 'market', name: 'Austin', parent_id: @texas[:id])
+    @org = Org.create!(unit_type: 'organization', name: 'Crescendo', parent_id: nil,
+                       effective_from: ESTABLISHED)
+    @texas = Org.create!(unit_type: 'area', name: 'Texas', parent_id: @org[:id],
+                         effective_from: ESTABLISHED)
+    @arizona = Org.create!(unit_type: 'area', name: 'Arizona', parent_id: @org[:id],
+                           effective_from: ESTABLISHED)
+    @austin = Org.create!(unit_type: 'market', name: 'Austin', parent_id: @texas[:id],
+                          effective_from: ESTABLISHED)
   end
 
   def etag_for(id)
@@ -240,12 +250,14 @@ class MoveOrgUnitTest < APITest
     build_tree!
   end
 
-  # Fixtures are placed today, and a move must take effect AFTER the current
-  # placement began -- otherwise it would erase that period rather than end it,
-  # which is a correction, not a move.
-  TOMORROW = (Date.today + 1).iso8601
+  # A move must take effect AFTER the current placement began -- otherwise it
+  # would erase that period rather than end it, which is a correction, not a
+  # move -- and it may not be dated in the future, because the derived path
+  # cache would then describe a tree that does not exist yet. Today is the only
+  # date that satisfies both, given fixtures established a month ago.
+  TODAY = Date.today.iso8601
 
-  def move(id, parent, headers = {}, effective_from: TOMORROW)
+  def move(id, parent, headers = {}, effective_from: TODAY)
     post "/v1/org-units/#{id}/move",
          JSON.generate({ 'parent_id' => parent, 'effective_from' => effective_from }),
          { 'CONTENT_TYPE' => 'application/json' }.merge(headers)
@@ -256,7 +268,7 @@ class MoveOrgUnitTest < APITest
   # would silently rewrite history.
   def test_a_move_effective_before_the_current_placement_is_refused
     header 'If-Match', etag_for(@austin[:id])
-    move(@austin[:id], @arizona[:id], effective_from: Date.today.iso8601)
+    move(@austin[:id], @arizona[:id], effective_from: ESTABLISHED.iso8601)
 
     assert_equal 422, last_response.status
     assert_includes json_body['errors'].map { |e| e['pointer'] }, '/effective_from'
@@ -424,12 +436,27 @@ class OrgPlacementsTest < APITest
     assert_nil json_body['data'].first['effective_to']
   end
 
-  # The question the whole temporal design exists to answer, over HTTP.
-  def test_a_move_leaves_a_closed_interval_and_an_open_one
-    tomorrow = (Date.today + 1).iso8601
+  # parent_id and path are a cache of the placement open NOW. Accepting a
+  # future date would rewrite a whole subtree's paths to describe a tree that
+  # does not exist yet, and nothing here runs on a schedule to put it right on
+  # the day. The same rule applies to clinics.
+  def test_a_move_dated_in_the_future_is_refused
     header 'If-Match', etag_for(@austin[:id])
     post "/v1/org-units/#{@austin[:id]}/move",
-         JSON.generate({ 'parent_id' => @arizona[:id], 'effective_from' => tomorrow }),
+         JSON.generate({ 'parent_id' => @arizona[:id], 'effective_from' => (Date.today + 1).iso8601 }),
+         'CONTENT_TYPE' => 'application/json'
+
+    assert_equal 422, last_response.status
+    assert_includes json_body['errors'].map { |e| e['pointer'] }, '/effective_from'
+    assert_equal @texas[:id], Org.find(@austin[:id])[:parent_id]
+  end
+
+  # The question the whole temporal design exists to answer, over HTTP.
+  def test_a_move_leaves_a_closed_interval_and_an_open_one
+    today = Date.today.iso8601
+    header 'If-Match', etag_for(@austin[:id])
+    post "/v1/org-units/#{@austin[:id]}/move",
+         JSON.generate({ 'parent_id' => @arizona[:id], 'effective_from' => today }),
          'CONTENT_TYPE' => 'application/json'
     assert_equal 200, last_response.status
 
@@ -437,7 +464,7 @@ class OrgPlacementsTest < APITest
     history = json_body['data']
 
     assert_equal 2, history.length
-    assert_equal tomorrow, history.first['effective_to'], 'the first interval ends where the second begins'
+    assert_equal today, history.first['effective_to'], 'the first interval ends where the second begins'
     assert_nil history.last['effective_to']
     assert_equal @arizona[:id], history.last['parent_id']
   end

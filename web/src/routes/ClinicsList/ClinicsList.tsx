@@ -12,11 +12,13 @@ import {
   PlusIcon,
 } from '@phosphor-icons/react'
 import { useAuth } from '../../app/AuthProvider'
+import { useOrgUnitTypes } from '../../app/OrgUnitTypesProvider'
 import { useStatuses } from '../../app/StatusesProvider'
 import { ApiError } from '../../lib/api'
 import { activeStatuses, clinicsPath, findStatus, listClinics } from '../../lib/clinics'
+import { ancestorsOf, findUnit, listOrgUnits, orgUnitsPath, typeLabel } from '../../lib/orgUnits'
 import { can } from '../../lib/types'
-import type { Clinic, ClinicStatus } from '../../lib/types'
+import type { Clinic, ClinicStatus, OrgUnit, OrgUnitType } from '../../lib/types'
 import { formatCapacity, formatPhone, shortLocation } from '../../lib/format'
 import { Button, LinkButton } from '../../components/Button/Button'
 import { Callout } from '../../components/Callout/Callout'
@@ -30,6 +32,7 @@ type SortKey = 'name' | 'status' | 'location' | 'capacity'
 type SortDirection = 'ascending' | 'descending'
 
 const ALL_STATUSES = 'all'
+const EVERYWHERE = 'everywhere'
 
 const COLUMNS: { key: SortKey; label: string; numeric?: boolean }[] = [
   { key: 'name', label: 'Clinic' },
@@ -41,10 +44,18 @@ const COLUMNS: { key: SortKey; label: string; numeric?: boolean }[] = [
 export function ClinicsList() {
   const { user } = useAuth()
   const { statuses, loading: statusesLoading, error: statusesError, reload } = useStatuses()
+  const { types } = useOrgUnitTypes()
   const [searchParams, setSearchParams] = useSearchParams()
 
+  /*
+   * Both filters live in the query string rather than in state, so a filtered
+   * list is a link somebody can send and the back button undoes a filter
+   * instead of leaving the screen.
+   */
   const statusFilter = searchParams.get('status') ?? ALL_STATUSES
+  const unitFilter = searchParams.get('org_unit') ?? EVERYWHERE
 
+  const [units, setUnits] = useState<OrgUnit[]>([])
   const [clinics, setClinics] = useState<Clinic[]>([])
   const [nextUrl, setNextUrl] = useState<string | undefined>(undefined)
   const [loading, setLoading] = useState(true)
@@ -62,7 +73,34 @@ export function ClinicsList() {
     document.title = 'Clinics - Crescendo'
   }, [])
 
-  // The first page. Refetched whenever the filter changes or a retry is asked for.
+  /*
+   * The tree, for naming the filter's choices and the unit in the sentence
+   * above the table. Its own request: a clinic list that cannot say which area
+   * a filter refers to is still a working clinic list, so a failure here costs
+   * the filter and nothing else. Retired units come too, so a link to one still
+   * resolves to a name.
+   */
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+
+    listOrgUnits(orgUnitsPath({ includeRetired: true }), controller.signal)
+      .then((found) => {
+        if (!active) return
+        setUnits(found)
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return
+        setUnits([])
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [])
+
+  // The first page. Refetched whenever a filter changes or a retry is asked for.
   useEffect(() => {
     const controller = new AbortController()
     let active = true
@@ -70,7 +108,10 @@ export function ClinicsList() {
     setLoading(true)
     setError(null)
 
-    const path = clinicsPath(statusFilter === ALL_STATUSES ? {} : { status: statusFilter })
+    const path = clinicsPath({
+      ...(statusFilter === ALL_STATUSES ? {} : { status: statusFilter }),
+      ...(unitFilter === EVERYWHERE ? {} : { orgUnit: unitFilter }),
+    })
 
     listClinics(path, controller.signal)
       .then((page) => {
@@ -91,7 +132,7 @@ export function ClinicsList() {
       active = false
       controller.abort()
     }
-  }, [statusFilter, attempt])
+  }, [statusFilter, unitFilter, attempt])
 
   const loadMore = useCallback(async () => {
     if (!nextUrl || loadingMore) return
@@ -126,10 +167,17 @@ export function ClinicsList() {
     )
   }
 
-  function changeFilter(value: string) {
+  function changeFilter(key: 'status' | 'org_unit', value: string, unset: string) {
     const next = new URLSearchParams(searchParams)
-    if (value === ALL_STATUSES) next.delete('status')
-    else next.set('status', value)
+    if (value === unset) next.delete(key)
+    else next.set(key, value)
+    setSearchParams(next, { replace: true })
+  }
+
+  function clearFilters() {
+    const next = new URLSearchParams(searchParams)
+    next.delete('status')
+    next.delete('org_unit')
     setSearchParams(next, { replace: true })
   }
 
@@ -137,6 +185,19 @@ export function ClinicsList() {
     statusFilter === ALL_STATUSES
       ? null
       : (findStatus(statuses, statusFilter)?.label ?? statusFilter)
+
+  const filterUnit = unitFilter === EVERYWHERE ? undefined : findUnit(units, unitFilter)
+  const filtered = statusFilter !== ALL_STATUSES || unitFilter !== EVERYWHERE
+
+  /*
+   * Every current unit, plus whichever one the URL asks about even if it has
+   * been retired -- a link to a retired area still has to be readable, and a
+   * picker that silently drops the value it is showing is worse than one row of
+   * history.
+   */
+  const unitOptions = units.filter(
+    (unit) => unit.retired_at === null || unit.id === unitFilter,
+  )
 
   const canCreate = can(user, 'can_write_clinics')
 
@@ -148,7 +209,12 @@ export function ClinicsList() {
           <p className="clinics-subtitle">
             {loading
               ? 'Loading the clinic list.'
-              : describeCount(sorted.length, Boolean(nextUrl), filterLabel)}
+              : describeCount(
+                  sorted.length,
+                  Boolean(nextUrl),
+                  filterLabel,
+                  filterUnit?.name ?? null,
+                )}
           </p>
         </div>
 
@@ -164,7 +230,7 @@ export function ClinicsList() {
           <SelectField
             label="Filter by status"
             value={statusFilter}
-            onValueChange={changeFilter}
+            onValueChange={(value) => changeFilter('status', value, ALL_STATUSES)}
             disabled={statusesLoading || Boolean(statusesError)}
             options={[
               { value: ALL_STATUSES, label: 'All statuses' },
@@ -173,14 +239,35 @@ export function ClinicsList() {
           />
         </div>
 
-        {statusFilter !== ALL_STATUSES ? (
+        {/* Offered only once the tree is in hand. An empty picker asks for a
+            choice that cannot be made, which is worse than not asking. */}
+        {unitOptions.length > 0 ? (
+          <div className="clinics-filter">
+            <SelectField
+              label="Filter by part of the organization"
+              helper="Includes everything below the unit you choose."
+              value={unitFilter}
+              onValueChange={(value) => changeFilter('org_unit', value, EVERYWHERE)}
+              options={[
+                { value: EVERYWHERE, label: 'Everywhere' },
+                ...unitOptions.map((unit) => ({
+                  value: unit.id,
+                  label: unit.name,
+                  description: describePlace(unit, units, types),
+                })),
+              ]}
+            />
+          </div>
+        ) : null}
+
+        {filtered ? (
           <Button
             variant="ghost"
             size="small"
             icon={<FunnelSimpleIcon size={14} weight="bold" />}
-            onClick={() => changeFilter(ALL_STATUSES)}
+            onClick={clearFilters}
           >
-            Clear filter
+            Clear filters
           </Button>
         ) : null}
       </div>
@@ -232,17 +319,17 @@ export function ClinicsList() {
         ) : sorted.length === 0 && !error ? (
           <EmptyState
             icon={BuildingsIcon}
-            title={filterLabel ? `No clinics are ${filterLabel.toLowerCase()}` : 'No clinics yet'}
+            title={describeEmpty(filterLabel, filterUnit?.name ?? null)}
             description={
-              filterLabel
-                ? 'Clear the status filter to see the rest of the clinics.'
+              filtered
+                ? 'Clear the filters to see the rest of the clinics.'
                 : canCreate
                   ? 'Add the first clinic and it will appear here for everyone on your team.'
                   : 'Clinics added by your administrators will appear here.'
             }
             action={
-              filterLabel ? (
-                <Button onClick={() => changeFilter(ALL_STATUSES)}>Show all clinics</Button>
+              filtered ? (
+                <Button onClick={clearFilters}>Show all clinics</Button>
               ) : canCreate ? (
                 <LinkButton to="/clinics/new" variant="primary">
                   New clinic
@@ -256,7 +343,7 @@ export function ClinicsList() {
             statuses={statuses}
             sort={sort}
             onSort={toggleSort}
-            statusFilterActive={statusFilter !== ALL_STATUSES}
+            filtered={filtered}
           />
         )}
       </div>
@@ -280,19 +367,19 @@ function ClinicsTable({
   statuses,
   sort,
   onSort,
-  statusFilterActive,
+  filtered,
 }: {
   clinics: Clinic[]
   statuses: ClinicStatus[]
   sort: { key: SortKey; direction: SortDirection }
   onSort: (key: SortKey) => void
-  statusFilterActive: boolean
+  filtered: boolean
 }) {
   return (
     <table className="clinics-table">
       <caption className="visually-hidden">
-        Clinics{statusFilterActive ? ', filtered by status' : ''}. Use the column buttons to sort
-        the rows that are loaded.
+        Clinics{filtered ? ', filtered' : ''}. Use the column buttons to sort the rows that are
+        loaded.
       </caption>
       <thead>
         <tr>
@@ -374,10 +461,36 @@ function ClinicsSkeleton() {
   )
 }
 
-function describeCount(count: number, hasMore: boolean, filterLabel: string | null): string {
+function describeCount(
+  count: number,
+  hasMore: boolean,
+  filterLabel: string | null,
+  placeName: string | null,
+): string {
   const noun = count === 1 ? 'clinic' : 'clinics'
-  const scope = filterLabel ? ` with the status ${filterLabel}` : ''
-  return hasMore ? `${count} ${noun} loaded${scope}, more available.` : `${count} ${noun}${scope}.`
+  const status = filterLabel ? ` with the status ${filterLabel}` : ''
+  const place = placeName ? ` in ${placeName}` : ''
+  return hasMore
+    ? `${count} ${noun} loaded${status}${place}, more available.`
+    : `${count} ${noun}${status}${place}.`
+}
+
+/** The empty state's heading, naming whichever filters produced the emptiness. */
+function describeEmpty(filterLabel: string | null, placeName: string | null): string {
+  if (filterLabel && placeName) return `No clinics are ${filterLabel.toLowerCase()} in ${placeName}`
+  if (placeName) return `No clinics in ${placeName}`
+  if (filterLabel) return `No clinics are ${filterLabel.toLowerCase()}`
+  return 'No clinics yet'
+}
+
+/** "Area, inside Crescendo" -- enough to tell a level from the one above it. */
+function describePlace(unit: OrgUnit, units: OrgUnit[], types: OrgUnitType[]): string {
+  const above = ancestorsOf(unit, units)
+  const label = typeLabel(types, unit.unit_type)
+  const retired = unit.retired_at === null ? '' : ', retired'
+  return above.length === 0
+    ? `${label}${retired}`
+    : `${label}, inside ${above.map((one) => one.name).join(' / ')}${retired}`
 }
 
 function describeLoadError(error: Error): string {

@@ -84,7 +84,8 @@ export interface Placement {
   effective_from: string
   effective_to: string | null
   recorded_at: string
-  recorded_by: string
+  /** Null on a row the system wrote itself, such as a placement backfilled from an address. */
+  recorded_by: string | null
   /** Set when this row was a mistake that has been corrected, not when it ended. */
   superseded_at: string | null
   superseded_by: string | null
@@ -131,6 +132,12 @@ export interface Clinic {
   hours: ClinicHours[]
   opened_on: string | null
   closed_on: string | null
+  /**
+   * The unit the clinic hangs off, or null while it is unplaced. Read-only: it
+   * is a cache of the open row in the placement record, so the move endpoint is
+   * the only thing that writes it and a write that carries it is refused.
+   */
+  org_unit_id: string | null
   created_at: string
   updated_at: string
   version: number

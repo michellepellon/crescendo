@@ -3,10 +3,16 @@
 
 import { api, newIdempotencyKey } from './api'
 import type { Page, Versioned } from './api'
-import type { Clinic, ClinicStatus, ClinicWrite } from './types'
+import type { Clinic, ClinicStatus, ClinicWrite, Placement } from './types'
 
 export interface ClinicQuery {
   status?: string
+  /**
+   * An org unit id. The server reads it as a subtree, so an area returns the
+   * clinics in every market beneath it -- which is the only useful reading,
+   * since no clinic hangs off an area directly.
+   */
+  orgUnit?: string
   limit?: number
 }
 
@@ -14,6 +20,7 @@ export interface ClinicQuery {
 export function clinicsPath(query: ClinicQuery = {}): string {
   const params = new URLSearchParams()
   if (query.status) params.set('status', query.status)
+  if (query.orgUnit) params.set('org_unit', query.orgUnit)
   if (query.limit) params.set('limit', String(query.limit))
   const search = params.toString()
   return search ? `/v1/clinics?${search}` : '/v1/clinics'
@@ -57,6 +64,37 @@ export function updateClinic(
 
 export function deleteClinic(id: string, etag: string): Promise<unknown> {
   return api.delete(`/v1/clinics/${encodeURIComponent(id)}`, etag)
+}
+
+/**
+ * The only writer of a clinic's org_unit_id, and the same call whether the
+ * clinic is being placed for the first time or moved between units: the first
+ * simply has no previous placement to close. PUT and PATCH refuse the field
+ * outright, which is why there is no version of this that looks like an edit.
+ *
+ * There is no idempotency key: If-Match already makes a retry safe, because the
+ * version the first attempt consumed no longer matches.
+ */
+export function moveClinic(
+  id: string,
+  body: { org_unit_id: string; effective_from?: string },
+  etag: string,
+): Promise<Versioned<Clinic>> {
+  return api.postConditional<Clinic>(`/v1/clinics/${encodeURIComponent(id)}/move`, body, etag)
+}
+
+/** Where the clinic has sat, oldest first. `org_unit_id` answers where it sits now. */
+export async function listClinicPlacements(
+  id: string,
+  options: { includeSuperseded?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<Placement[]> {
+  const suffix = options.includeSuperseded ? '?include_superseded=true' : ''
+  const response = await api.get<{ data: Placement[] }>(
+    `/v1/clinics/${encodeURIComponent(id)}/placements${suffix}`,
+    signal,
+  )
+  return response.data.data
 }
 
 /** Reference data ordered the way an administrator arranged it, retired codes dropped. */

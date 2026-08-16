@@ -1,8 +1,8 @@
 // ABOUTME: Test fixtures and a fetch router, so tests exercise the real api client.
 // ABOUTME: Mocking happens at the network boundary; nothing inside api.ts is stubbed.
 
-import { render } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { render, screen } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { vi } from 'vitest'
 import { App } from '../app/App'
 import type {
@@ -108,8 +108,29 @@ export function renderApp(route = '/') {
   return render(
     <MemoryRouter initialEntries={[route]}>
       <App />
+      <LocationProbe />
     </MemoryRouter>,
   )
+}
+
+/*
+ * The router under test is a MemoryRouter, so window.location says nothing about
+ * where the app thinks it is. This renders the router's own idea of the URL into
+ * the tree, which is what a test asserting "the filter is linkable" has to read.
+ * It is inert: no role, no focus, nothing an assertion about the app can see.
+ */
+function LocationProbe() {
+  const location = useLocation()
+  return (
+    <span data-testid="app-location" hidden>
+      {`${location.pathname}${location.search}`}
+    </span>
+  )
+}
+
+/** Where the app currently is, path and query, as the router holds it. */
+export function currentLocation(): string {
+  return screen.getByTestId('app-location').textContent ?? ''
 }
 
 /* --------------------------------------------------------------------------
@@ -175,6 +196,8 @@ const CAPABILITY_KEYS = [
   'can_export_data',
   'can_read_org_units',
   'can_manage_org_units',
+  'can_move_clinics',
+  'can_assign_scopes',
 ] as const
 
 function capabilities(granted: string[]): Record<string, boolean> {
@@ -198,12 +221,16 @@ export const COORDINATOR: User = {
   role: 'coordinator',
   role_label: 'Care Coordinator',
   must_change_password: false,
+  // The seeded roles grant can_move_clinics wherever can_write_clinics is
+  // granted, and can_read_org_units wherever can_read_clinics is: a clinic
+  // screen cannot say where its rows belong without the tree.
   capabilities: capabilities([
     'can_read_clinics',
     'can_write_clinics',
     'can_read_clients',
     'can_write_clients',
     'can_read_org_units',
+    'can_move_clinics',
   ]),
 }
 
@@ -242,6 +269,9 @@ export function makeClinic(overrides: Partial<Clinic> = {}): Clinic {
     hours: [{ day: 'monday', opens: '08:00', closes: '17:30' }],
     opened_on: '2024-03-04',
     closed_on: null,
+    // A market. The API places every clinic under a level whose
+    // can_contain_clinics is true, and answers null only while it is unplaced.
+    org_unit_id: HOUSTON_ID,
     created_at: '2024-03-01T15:04:05Z',
     updated_at: '2026-08-01T11:22:33Z',
     version: 7,
@@ -432,6 +462,29 @@ export function makePlacement(overrides: Partial<Placement> = {}): Placement {
     superseded_at: null,
     superseded_by: null,
     note: null,
+    ...overrides,
+  }
+}
+
+/**
+ * A clinic's placement row. Copied from a real response: `subject_kind` is
+ * "clinic", `parent_id` is the market, and `recorded_by` is null on the rows the
+ * backfill wrote when the hierarchy was introduced -- a person did not record
+ * them, so there is no id to put there.
+ */
+export function makeClinicPlacement(overrides: Partial<Placement> = {}): Placement {
+  return {
+    id: '0192d000-0000-7000-8000-0000000000c1',
+    subject_kind: 'clinic',
+    subject_id: '0192b000-0000-7000-8000-000000000001',
+    parent_id: HOUSTON_ID,
+    effective_from: '2024-03-04',
+    effective_to: null,
+    recorded_at: '2026-08-16T18:19:00Z',
+    recorded_by: null,
+    superseded_at: null,
+    superseded_by: null,
+    note: 'assigned by address when the hierarchy was introduced',
     ...overrides,
   }
 }

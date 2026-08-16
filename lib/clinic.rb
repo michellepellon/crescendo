@@ -24,13 +24,17 @@ module Clinic
     id name status npi cost_center capacity time_zone
     addr_line1 addr_line2 addr_locality addr_region addr_postal_code addr_country
     latitude longitude phone fax email hours
-    opened_on closed_on created_at updated_at version
+    opened_on closed_on org_unit_id created_at updated_at version
   ].freeze
 
   # The server owns these. A client that sends one is confused about who
   # assigns identity, timestamps and the concurrency token, and silently
   # dropping the value would leave it believing it succeeded.
-  SERVER_KEYS = %i[id created_at updated_at version].freeze
+  # org_unit_id sits here with the timestamps and the concurrency token because
+  # it is likewise not the client's to set on a create or an update: a clinic is
+  # placed in the tree by its own route, which records the placement that makes
+  # the assignment true rather than merely cached.
+  SERVER_KEYS = %i[id created_at updated_at version org_unit_id].freeze
 
   WRITABLE_KEYS = (COLUMNS - SERVER_KEYS).freeze
 
@@ -129,6 +133,22 @@ module Clinic
     validate_dates(attrs, status, errors)
 
     errors
+  end
+
+  # The server-owned keys a client actually supplied, as validation errors.
+  #
+  # PUT and POST get this from validate_keys, because their body IS the client's
+  # document. A merge patch cannot: it is merged over `render`, which emits every
+  # column, so by the time there is something to validate the server's own keys
+  # are indistinguishable from the client's. The caller therefore asks this of
+  # the raw patch, and the wording stays identical to validate_keys' because it
+  # is the same mistake.
+  def server_key_errors(document)
+    document.keys.filter_map do |key|
+      next unless SERVER_KEYS.include?(key.to_sym)
+
+      error(pointer(key), 'is assigned by the server and cannot be supplied')
+    end
   end
 
   # A silently ignored field is a bug report six months later: the client
@@ -535,6 +555,9 @@ module Clinic
       fax: attrs[:fax],
       email: attrs[:email],
       hours: JSON.generate(attrs[:hours] || []),
+      # Never taken from the request. A create leaves the clinic unplaced, and
+      # the move route is what puts it somewhere.
+      org_unit_id: nil,
       opened_on: to_date(attrs[:opened_on]),
       closed_on: to_date(attrs[:closed_on]),
       created_at: now,
@@ -584,6 +607,9 @@ module Clinic
       'hours' => row[:hours].nil? ? [] : JSON.parse(row[:hours]),
       'opened_on' => render_date(row[:opened_on]),
       'closed_on' => render_date(row[:closed_on]),
+      # Readable, never writable: a clinic is placed in the tree by its own
+      # route, which records the placement the assignment is derived from.
+      'org_unit_id' => row[:org_unit_id],
       'created_at' => render_time(row[:created_at]),
       'updated_at' => render_time(row[:updated_at]),
       # The concurrency token is part of the public contract: it is what a

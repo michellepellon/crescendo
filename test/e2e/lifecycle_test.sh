@@ -254,6 +254,82 @@ code=$(req GET "/v1/clinics/${ID}")
 check "the clinic is gone" "404" "$code"
 
 echo
+echo " the organization hierarchy"
+
+# The tree is seeded, so the ids come from the API rather than being written
+# down here -- a hard-coded id would pass against one seeded database and fail
+# against every other one.
+req GET "/v1/org-units?type=market" >/dev/null
+MARKET=$(field "['data'][0]['id']")
+MARKET_NAME=$(field "['data'][0]['name']")
+MARKET2=$(field "['data'][1]['id']")
+req GET "/v1/org-units?type=area" >/dev/null
+AREA=$(field "['data'][0]['id']")
+
+code=$(req POST /v1/clinics -H 'Content-Type: application/json' \
+	-H "Idempotency-Key: e2e-org-$$-$(date +%s)" -d "$payload")
+check "POST /v1/clinics for the hierarchy walk" "201" "$code"
+ORG_ID=$(field "['id']")
+ORG_ETAG=$(header etag)
+check "a new clinic starts unplaced" "None" "$(field "['org_unit_id']")"
+
+move="{\"org_unit_id\":\"${MARKET}\"}"
+
+code=$(req POST "/v1/clinics/${ORG_ID}/move" -H 'Content-Type: application/json' -d "$move")
+check "a move without If-Match is 428" "428" "$code"
+
+# An area is an ancestor of markets that can hold clinics, and cannot hold one
+# itself. Refused by the level's own rule, not by a hard-coded depth.
+code=$(req POST "/v1/clinics/${ORG_ID}/move" -H 'Content-Type: application/json' \
+	-H "If-Match: ${ORG_ETAG}" -d "{\"org_unit_id\":\"${AREA}\"}")
+check "a clinic cannot hang off an area" "422" "$code"
+
+code=$(req POST "/v1/clinics/${ORG_ID}/move" -H 'Content-Type: application/json' \
+	-H "If-Match: ${ORG_ETAG}" -d "$move")
+check "the move succeeds" "200" "$code"
+check "the clinic is in the market" "$MARKET" "$(field "['org_unit_id']")"
+check "the move bumped the version" "2" "$(field "['version']")"
+MOVED_ETAG=$(header etag)
+check "the entity tag moved with it" '"2"' "$MOVED_ETAG"
+
+# The stale tag is the point: a client that read the clinic before the move is
+# holding a view in which it belonged to somebody else.
+code=$(req PATCH "/v1/clinics/${ORG_ID}" -H 'Content-Type: application/merge-patch+json' \
+	-H "If-Match: ${ORG_ETAG}" -d '{"capacity":30}')
+check "the pre-move tag is refused" "412" "$code"
+
+# org_unit_id is a cache of the placement record and the move route is its only
+# writer, so an ordinary update that carries it is an error rather than a hint.
+code=$(req PATCH "/v1/clinics/${ORG_ID}" -H 'Content-Type: application/merge-patch+json' \
+	-H "If-Match: ${MOVED_ETAG}" -d "{\"org_unit_id\":\"${MARKET2}\"}")
+check "a patch cannot reassign the clinic" "422" "$code"
+contains "and says which member is at fault" "/org_unit_id" "$(body)"
+
+code=$(req GET "/v1/clinics/${ORG_ID}/placements")
+check "GET the placement history" "200" "$code"
+check "one placement so far" "1" "$(field "['data'].__len__()")"
+check "it is open" "None" "$(field "['data'][0]['effective_to']")"
+
+# The filter reaches through the tree: an area holds no clinics directly, so a
+# filter matching only direct children would answer none.
+code=$(req GET "/v1/clinics?org_unit=${MARKET}&limit=100")
+check "filtering by market" "200" "$code"
+contains "finds the clinic just placed" "$ORG_ID" "$(body)"
+
+code=$(req GET "/v1/clinics?org_unit=${AREA}&limit=100")
+check "filtering by area reaches its markets" "200" "$code"
+
+code=$(req GET "/v1/clinics?org_unit=01a00000-0000-7000-8000-00000000dead")
+check "an unknown unit is a bad request, not an empty page" "400" "$code"
+
+# Deleting takes the placement history with it. Nothing else can reach those
+# rows once the clinic is gone.
+code=$(req DELETE "/v1/clinics/${ORG_ID}" -H "If-Match: ${MOVED_ETAG}")
+check "DELETE the placed clinic" "204" "$code"
+code=$(req GET "/v1/clinics/${ORG_ID}/placements")
+check "its placement history went with it" "404" "$code"
+
+echo
 echo " role separation"
 
 # A second jar, so the viewer's session cannot be confused with the

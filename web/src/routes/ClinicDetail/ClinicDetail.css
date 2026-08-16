@@ -22,6 +22,55 @@
   text-underline-offset: 2px;
 }
 
+/* Where the clinic sits, in the same shape and place the unit screen uses, so
+   the two answers to "where is this" read as one idea. */
+.detail-trail-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.detail-trail-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.detail-trail-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.detail-trail-link:hover {
+  color: var(--accent-hover);
+}
+
+/* An icon, so 3:1 is the bar it has to clear: 4.19:1 light, 5.73:1 dark. */
+.detail-trail-caret {
+  color: var(--text-muted);
+}
+
+/* The last step ends the trail; nothing follows it to point at. */
+.detail-trail-step:last-child .detail-trail-caret {
+  display: none;
+}
+
+/* 7.18:1 light, 9.36:1 dark on the page surface. A statement of fact, so no
+   tint and no icon: this is not a warning, it is the record saying what it is. */
+.detail-unplaced {
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  max-width: 46rem;
+}
+
+.detail-unplaced-title {
+  color: var(--text-primary);
+  font-weight: var(--weight-medium);
+}
+
 .detail-header {
   display: flex;
   align-items: flex-start;

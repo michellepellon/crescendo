@@ -446,6 +446,10 @@ module Generator
       hours: hours_for(rng, status),
       opened_on: opened_on,
       closed_on: closed_on,
+      # Unplaced, exactly as POST /v1/clinics leaves a clinic. build/1 is pure
+      # and the tree lives in the database, so placement happens after the
+      # insert -- through Org.place_clinic!, the one writer of this column.
+      org_unit_id: nil,
       created_at: created_at,
       updated_at: created_at,
       version: version
@@ -624,17 +628,77 @@ module Generator
     # one held transaction measures about twice as fast (5000 rows: 3.2s against
     # 6.5s), which is not enough to justify a second way of writing a clinic at
     # the sizes a development database is seeded with.
+    placed = place_clinics!(rows)
     rows.each { |attrs| Store.insert_clinic(attrs) }
+    record_placements!(rows)
     elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 
     report_insert(rows, seed, elapsed)
+    report_placement(rows, placed)
     rows
+  end
+
+  # Seeded clinics start placed, at zero integrity violations, rather than as a
+  # backlog somebody has to work through to see the tree do anything.
+  #
+  # It goes through Org.place_clinic! rather than setting the column, for the
+  # same reason the API does: org_unit_id is a cache of the open placement, and
+  # a second writer of it is the one way this design quietly breaks. Writing
+  # 119 placements one transaction at a time is slower than a bulk INSERT and
+  # not slow enough to justify a second write path.
+  #
+  # The match is by name because `org` above names every market after a locality
+  # from this same SITES table -- so the two agree by construction. A locality
+  # with no market is left unplaced rather than guessed at, and reported.
+  def place_clinics!(rows)
+    require_relative '../lib/org'
+    markets = Org.all.select { |unit| unit[:unit_type] == 'market' }.to_h { |unit| [unit[:name], unit[:id]] }
+    return 0 if markets.empty?
+
+    rows.count { |attrs| (attrs[:org_unit_id] = markets[attrs[:addr_locality]]) ? true : false }
+  end
+
+  # Placement is part of constructing the clinic, so it goes in on the insert
+  # and its history is recorded alongside -- not through Org.place_clinic!,
+  # which is a move and would bump version and updated_at on every seeded row,
+  # overwriting the edit history build/1 goes to some trouble to synthesise.
+  #
+  # Dated from the day the clinic opened, or from its creation for one that has
+  # not opened yet. Dating them all today would claim the whole organization was
+  # assembled on the afternoon somebody seeded a database.
+  def record_placements!(rows)
+    rows.each do |attrs|
+      next unless attrs[:org_unit_id]
+
+      Org.record_initial_placement!(attrs[:id], attrs[:org_unit_id],
+                                    effective_from: attrs[:opened_on] || attrs[:created_at].to_date,
+                                    recorded_by: 'bin/generate')
+    end
+  end
+
+  def report_placement(rows, placed)
+    if placed.zero?
+      puts 'no organization tree, so every clinic is unplaced -- run `bin/generate org`, then reseed'
+      return
+    end
+
+    puts "placed #{placed} of #{rows.length} clinics into markets"
+    return if placed == rows.length
+
+    missing = rows.reject { |r| r[:org_unit_id] }.map { |r| r[:addr_locality] }.uniq.sort
+    puts "no market for: #{missing.join(', ')}"
   end
 
   def truncate_clinics!
     refuse_truncate_unless_development!
     existing = Store.count_clinics
-    Store.with { |con| con.query('DELETE FROM clinics') }
+    # The placements go with them. They are keyed by clinic id and nothing else
+    # can reach them once the clinics are gone, so leaving them would strand a
+    # row per clinic and re-seeding the same ids would then refuse.
+    Store.with do |con|
+      con.query("DELETE FROM org_placements WHERE subject_kind = 'clinic'")
+      con.query('DELETE FROM clinics')
+    end
     puts "truncated clinics: deleted #{existing} #{existing == 1 ? 'row' : 'rows'} from #{db_path}"
     existing
   end

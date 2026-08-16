@@ -36,14 +36,16 @@ export function App() {
             }
           >
             <Route path="/" element={<Navigate to="/clinics" replace />} />
-            <Route path="/clinics" element={<ClinicsList />} />
             <Route path="/clinics/new" element={<ClinicNew />} />
-            <Route path="/clinics/:id" element={<ClinicDetail />} />
             <Route path="/clinics/:id/edit" element={<ClinicEdit />} />
 
             {/* The level reference data is loaded here rather than at the top,
-                because only these screens read it. The provider stays mounted
-                while moving between them, so it is fetched once per visit. */}
+                because only these screens read it: the organization screens
+                render the ladder, and the clinic screens have to know which
+                levels can hold a clinic before offering one as a destination.
+                The provider stays mounted while moving between them, so it is
+                fetched once per visit rather than once per page. The two forms
+                above sit outside it because neither reads a level. */}
             <Route
               element={
                 <OrgUnitTypesProvider>
@@ -51,6 +53,8 @@ export function App() {
                 </OrgUnitTypesProvider>
               }
             >
+              <Route path="/clinics" element={<ClinicsList />} />
+              <Route path="/clinics/:id" element={<ClinicDetail />} />
               <Route path="/organization" element={<Organization />} />
               <Route path="/organization/new" element={<OrgUnitNew />} />
               <Route path="/organization/:id" element={<OrgUnitDetail />} />

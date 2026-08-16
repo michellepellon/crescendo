@@ -45,7 +45,16 @@ class GenerateIntegrationTest < Minitest::Test
     assert ok, "migration failed:\n#{output}"
   end
 
+  # The tree first, then the clinics -- the order docker-entrypoint.sh uses, and
+  # the order that matters: clinics are placed into markets as they are inserted,
+  # so generating them against an empty tree leaves every one of them unplaced
+  # and v_clinic_integrity full. `org` refuses rather than merges when a tree
+  # already exists, so calling it before every run is safe.
   def generate(*args, env: {})
+    tree, tree_ok = cli('bin/generate', 'org', env: env)
+
+    assert tree_ok, "generate org failed:\n#{tree}"
+
     output, ok = cli('bin/generate', 'clinics', *args, env: env)
 
     assert ok, "generate failed:\n#{output}"

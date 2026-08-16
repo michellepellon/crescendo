@@ -8,6 +8,7 @@ import {
   ArrowClockwiseIcon,
   ArrowLeftIcon,
   ArrowsOutCardinalIcon,
+  BuildingsIcon,
   CaretRightIcon,
   PencilSimpleIcon,
   PlusIcon,
@@ -16,7 +17,9 @@ import {
 } from '@phosphor-icons/react'
 import { useAuth } from '../../app/AuthProvider'
 import { useOrgUnitTypes } from '../../app/OrgUnitTypesProvider'
+import { useStatuses } from '../../app/StatusesProvider'
 import { ApiError } from '../../lib/api'
+import { clinicsPath, findStatus, listClinics } from '../../lib/clinics'
 import {
   ancestorsOf,
   childTypesOf,
@@ -32,8 +35,8 @@ import {
   typeLabel,
 } from '../../lib/orgUnits'
 import { can } from '../../lib/types'
-import type { OrgUnit, Placement } from '../../lib/types'
-import { formatDate, formatTimestamp } from '../../lib/format'
+import type { Clinic, OrgUnit, Placement } from '../../lib/types'
+import { formatCapacity, formatDate, formatTimestamp, shortLocation } from '../../lib/format'
 import { MoveDialog } from '../../org/MoveDialog'
 import { OrgTree } from '../../org/OrgTree'
 import { PlacementHistory } from '../../org/PlacementHistory'
@@ -42,8 +45,17 @@ import { Button, LinkButton } from '../../components/Button/Button'
 import { Callout } from '../../components/Callout/Callout'
 import { ConfirmDialog } from '../../components/ConfirmDialog/ConfirmDialog'
 import { EmptyState } from '../../components/EmptyState/EmptyState'
+import { StatusPill } from '../../components/StatusPill/StatusPill'
 import { Skeleton, SkeletonRegion } from '../../components/Skeleton/Skeleton'
 import './OrgUnitDetail.css'
+
+/*
+ * The documented maximum page size. One request covers any real subtree, so the
+ * count below the heading is a count rather than an estimate; if a subtree ever
+ * outgrows it the `next` link says so and the sentence says "more available"
+ * instead of quietly under-reporting.
+ */
+const CLINICS_PER_REQUEST = 200
 
 interface Failure {
   title: string
@@ -57,6 +69,7 @@ export function OrgUnitDetail() {
   const navigate = useNavigate()
   const { user } = useAuth()
   const { types } = useOrgUnitTypes()
+  const { statuses } = useStatuses()
 
   const [unit, setUnit] = useState<OrgUnit | null>(null)
   const [etag, setEtag] = useState('')
@@ -69,6 +82,10 @@ export function OrgUnitDetail() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [attempt, setAttempt] = useState(0)
+
+  const [clinics, setClinics] = useState<Clinic[]>([])
+  const [clinicsMore, setClinicsMore] = useState(false)
+  const [clinicsError, setClinicsError] = useState<Error | null>(null)
 
   const [placements, setPlacements] = useState<Placement[]>([])
   const [placementsError, setPlacementsError] = useState<Error | null>(null)
@@ -146,6 +163,40 @@ export function OrgUnitDetail() {
       controller.abort()
     }
   }, [allowed, id, includeSuperseded, attempt])
+
+  /*
+   * The clinics anywhere below this unit, from the same subtree filter the
+   * clinic list uses. Its own request, so a clinic list that fails costs the
+   * panel and not the unit: the structure above is what this screen is for.
+   */
+  useEffect(() => {
+    if (!can(user, 'can_read_clinics')) return
+
+    const controller = new AbortController()
+    let active = true
+
+    setClinicsError(null)
+
+    listClinics(clinicsPath({ orgUnit: id, limit: CLINICS_PER_REQUEST }), controller.signal)
+      .then((page) => {
+        if (!active) return
+        setClinics(page.data)
+        setClinicsMore(Boolean(page.next))
+      })
+      .catch((caught: unknown) => {
+        if (!active || controller.signal.aborted) return
+        setClinics([])
+        setClinicsMore(false)
+        setClinicsError(
+          caught instanceof Error ? caught : new Error('The clinics could not be loaded.'),
+        )
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [user, id, attempt])
 
   useEffect(() => {
     document.title = unit ? `${unit.name} - Crescendo` : 'Organization unit - Crescendo'
@@ -299,7 +350,7 @@ export function OrgUnitDetail() {
 
             {unit.parent_id ? (
               <MoveDialog
-                unit={unit}
+                subject={{ kind: 'unit', unit }}
                 units={units}
                 types={types}
                 open={moving}
@@ -390,6 +441,92 @@ export function OrgUnitDetail() {
         </div>
       </section>
 
+      {can(user, 'can_read_clinics') ? (
+        <section className="unit-panel" aria-labelledby="unit-clinics">
+          <h2 className="unit-panel-title" id="unit-clinics">
+            Clinics
+          </h2>
+          <div className="unit-panel-body">
+            {clinicsError ? (
+              <div className="unit-panel-body-padded">
+                <Callout
+                  tone="warning"
+                  title="The clinics could not be loaded"
+                  action={
+                    <Button
+                      size="small"
+                      icon={<ArrowClockwiseIcon size={14} weight="bold" />}
+                      onClick={reload}
+                    >
+                      Try again
+                    </Button>
+                  }
+                >
+                  Everything else on this screen is current; only the clinics here are missing.
+                </Callout>
+              </div>
+            ) : clinics.length === 0 ? (
+              <EmptyState
+                icon={BuildingsIcon}
+                title="No clinics here yet"
+                description={`No clinic sits anywhere inside ${unit.name}. One placed there from its own screen will appear here.`}
+              />
+            ) : (
+              <>
+                <p className="unit-clinics-count">
+                  {describeClinicCount(clinics.length, clinicsMore, unit.name)}{' '}
+                  <Link to={`/clinics?org_unit=${unit.id}`} className="unit-clinics-link">
+                    See them in the clinic list
+                  </Link>
+                </p>
+                <table className="unit-clinics-table">
+                  <caption className="visually-hidden">
+                    {`Clinics in ${unit.name} and everything under it, one row each.`}
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" className="unit-clinics-th">
+                        Clinic
+                      </th>
+                      <th scope="col" className="unit-clinics-th">
+                        Status
+                      </th>
+                      <th scope="col" className="unit-clinics-th">
+                        Location
+                      </th>
+                      <th scope="col" className="unit-clinics-th unit-clinics-th-numeric">
+                        Capacity
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {clinics.map((clinic) => (
+                      <tr key={clinic.id}>
+                        <th scope="row" className="unit-clinics-cell unit-clinics-cell-name">
+                          <Link to={`/clinics/${clinic.id}`} className="unit-clinics-link">
+                            {clinic.name}
+                          </Link>
+                        </th>
+                        <td className="unit-clinics-cell">
+                          <StatusPill
+                            status={findStatus(statuses, clinic.status)}
+                            fallbackCode={clinic.status}
+                          />
+                        </td>
+                        <td className="unit-clinics-cell">{shortLocation(clinic)}</td>
+                        <td className="unit-clinics-cell unit-clinics-cell-numeric data">
+                          {formatCapacity(clinic.capacity)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
+            )}
+          </div>
+        </section>
+      ) : null}
+
       <section className="unit-panel" aria-labelledby="unit-history">
         <h2 className="unit-panel-title" id="unit-history">
           Placement history
@@ -415,6 +552,7 @@ export function OrgUnitDetail() {
             <PlacementHistory
               placements={placements}
               units={units}
+              subjectKind="org_unit"
               includeSuperseded={includeSuperseded}
               onIncludeSupersededChange={setIncludeSuperseded}
             />
@@ -469,6 +607,17 @@ function FailureCallout({ failure, onReload }: { failure: Failure; onReload: () 
  * placements stay, and everything that pointed at it still resolves; what
  * changes is that it stops being part of the current structure.
  */
+/**
+ * How many clinics sit below this unit. The count is of what was actually read,
+ * so a truncated page says so rather than reporting the page size as a total.
+ */
+function describeClinicCount(count: number, hasMore: boolean, name: string): string {
+  const noun = count === 1 ? 'clinic' : 'clinics'
+  return hasMore
+    ? `${count} ${noun} loaded in ${name} and everything under it, more available.`
+    : `${count} ${noun} in ${name} and everything under it.`
+}
+
 function describeRetire(unit: OrgUnit, liveChildren: number, level: string): string {
   if (liveChildren > 0) {
     return `${liveChildren} ${liveChildren === 1 ? 'unit still sits' : 'units still sit'} inside ${unit.name}, so it cannot be retired yet. Move them somewhere else or retire them first, then come back.`

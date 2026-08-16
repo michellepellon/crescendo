@@ -8,6 +8,7 @@ import {
   childrenOf,
   descendantsOf,
   isAtOrBelow,
+  possibleClinicParents,
   possibleNewParents,
   possibleParents,
   orgUnitsPath,
@@ -145,6 +146,50 @@ describe('where a unit may go', () => {
     const destinations = possibleNewParents(unit(HOUSTON_ID), deep, deepTypes).map((one) => one.name)
     expect(destinations).toEqual(['Mountain West'])
     expect(destinations).not.toContain('Westheimer')
+  })
+})
+
+/*
+ * Which units a clinic may hang off is read off can_contain_clinics, never off
+ * a level's code. The API refuses an area with a message that names the level
+ * because the rule lives in the reference data, and the UI has to read the same
+ * row rather than encoding "market" anywhere.
+ */
+describe('where a clinic may go', () => {
+  it('offers only the levels whose flag says they can hold clinics', () => {
+    expect(possibleClinicParents(ORG_UNITS, ORG_UNIT_TYPES).map((one) => one.name)).toEqual([
+      'Houston',
+      'New Orleans',
+      'Denver',
+    ])
+  })
+
+  it('leaves out a retired unit, which cannot take anything new', () => {
+    const units = ORG_UNITS.map((one) =>
+      one.id === DENVER_ID ? { ...one, retired_at: '2026-07-30T10:00:00Z' } : one,
+    )
+    expect(possibleClinicParents(units, ORG_UNIT_TYPES).map((one) => one.name)).toEqual([
+      'Houston',
+      'New Orleans',
+    ])
+  })
+
+  it('follows the flag when an administrator moves it to another level', () => {
+    const areasHoldClinics = ORG_UNIT_TYPES.map((type) =>
+      type.code === 'area'
+        ? { ...type, can_contain_clinics: true }
+        : type.code === 'market'
+          ? { ...type, can_contain_clinics: false }
+          : type,
+    )
+    expect(possibleClinicParents(ORG_UNITS, areasHoldClinics).map((one) => one.name)).toEqual([
+      'Gulf Coast',
+      'Mountain West',
+    ])
+  })
+
+  it('offers nothing at all rather than guessing when the levels are unknown', () => {
+    expect(possibleClinicParents(ORG_UNITS, [])).toEqual([])
   })
 })
 

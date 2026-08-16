@@ -252,6 +252,16 @@ module OpenAPI
                            'chosen status says requires_close_date.'
         }
       },
+      org_unit_id: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'uuid', 'readOnly' => true,
+          'description' => 'The market this clinic belongs to, or null while it is unplaced. Read-only ' \
+                           'here: it is a cache of the currently open row in the placement record, and a ' \
+                           'second writer would make that cache unreliable. Move a clinic with ' \
+                           'POST /v1/clinics/{id}/move, which writes the placement and this together.'
+        }
+      },
       created_at: {
         nullable: false,
         schema: {
@@ -439,6 +449,16 @@ module OpenAPI
           'description' => 'Set when the unit was retired by DELETE. Retirement is not deletion: a unit ' \
                            'that has held clinics stays readable so their history keeps resolving, and a ' \
                            'retired unit is omitted from the collection unless include_retired=true.'
+        }
+      },
+      org_unit_id: {
+        nullable: true,
+        schema: {
+          'type' => 'string', 'format' => 'uuid', 'readOnly' => true,
+          'description' => 'The market this clinic belongs to, or null while it is unplaced. Read-only ' \
+                           'here: it is a cache of the currently open row in the placement record, and a ' \
+                           'second writer would make that cache unreliable. Move a clinic with ' \
+                           'POST /v1/clinics/{id}/move, which writes the placement and this together.'
         }
       },
       created_at: {
@@ -838,6 +858,39 @@ module OpenAPI
     }
   end
 
+  def clinic_move_schema
+    {
+      'type' => 'object',
+      'description' => 'Which unit a clinic moves under, and from when. The unit must be one whose ' \
+                       'level can contain clinics -- an area cannot hold one directly, only the ' \
+                       'markets under it can.',
+      'required' => %w[org_unit_id],
+      'additionalProperties' => false,
+      'properties' => destination_property.merge(properties_for(ORG_PLACEMENT_INPUT, ORG_PLACEMENT_FIELDS))
+    }
+  end
+
+  # org_unit_id described as a request member rather than a response one.
+  #
+  # Taking it straight from CLINIC_FIELDS carries `readOnly: true` across, and
+  # in a request body readOnly means "the client must omit this" -- so the
+  # generated schema said the one required member must not be sent, and a strict
+  # generator would drop it. The flag is right where it came from and wrong
+  # here: this route is precisely the exception that makes the column writable.
+  def destination_property
+    inherited = properties_for(%i[org_unit_id], CLINIC_FIELDS).fetch('org_unit_id')
+
+    {
+      'org_unit_id' => inherited.reject { |key, _| key == 'readOnly' }.merge(
+        'type' => 'string',
+        'description' => 'The unit to place this clinic under. It must be one whose level can contain ' \
+                         'clinics -- a market, not the area above it. Null is not a value here: ' \
+                         'unplacing a clinic is not an operation, because a clinic that was somewhere ' \
+                         'and is now nowhere is a state nothing in the system asks for.'
+      )
+    }
+  end
+
   def org_unit_type_schema
     {
       'type' => 'object',
@@ -1076,6 +1129,23 @@ module OpenAPI
                          'page, so a client bug surfaces now instead of in production.',
         'schema' => { 'type' => 'string', 'format' => 'uuid' }
       },
+      'OrgUnitFilter' => {
+        'name' => 'org_unit', 'in' => 'query', 'required' => false,
+        'description' => 'Restrict the page to the clinics in one unit\'s subtree, given the unit\'s ' \
+                         'id. This reaches all the way down rather than one level: filtering by an ' \
+                         'area returns the clinics in every market under it, which is the useful ' \
+                         'question, and filtering by an area on direct children alone would return ' \
+                         'nothing at all, because no clinic hangs off an area. Filtering by the root ' \
+                         'returns every placed clinic -- which is not every clinic, since one that has ' \
+                         'not been placed yet is under no unit.' \
+                         "\n\n" \
+                         'Composes with `status` and with the cursor: it constrains a different column ' \
+                         'from the one the page is ordered by, and filtering never reorders, so pages ' \
+                         'stay stable and the `next` link carries the filter forward. An unknown id is ' \
+                         '400, not an empty page, because an empty page reads as "this area has no ' \
+                         'clinics" and a typo would say exactly that.',
+        'schema' => { 'type' => 'string', 'format' => 'uuid' }
+      },
       'StatusFilter' => {
         'name' => 'status', 'in' => 'query', 'required' => false,
         'description' => "Restrict the page to one status code. Must be a code from /#{api_version}/clinic-statuses.",
@@ -1290,6 +1360,7 @@ module OpenAPI
         'OrgUnitInput' => org_unit_input_schema,
         'OrgUnitMergePatch' => org_unit_merge_patch_schema,
         'OrgUnitMove' => org_unit_move_schema,
+        'ClinicMove' => clinic_move_schema,
         'OrgUnitType' => org_unit_type_schema,
         'OrgPlacement' => org_placement_schema,
         'OrgUnitCollection' => collection_schema(
@@ -1635,6 +1706,12 @@ module OpenAPI
   # A write to an existing unit: the body errors, the conditional-request errors,
   # and `conflict` for the race Store cannot serialise away. 404 comes first in
   # the handler, before any precondition is evaluated.
+  # A move's body errors are the ordinary ones, plus the two the placement rules
+  # raise: an unplaceable unit and a backdate that would erase a period are both
+  # validation_error, reported at /org_unit_id and /effective_from.
+  CLINIC_MOVE_ERRORS = (ORG_READ_ERRORS + ORG_BODY_ERRORS +
+                        %i[not_found precondition_required precondition_failed conflict]).freeze
+
   ORG_MEMBER_WRITE_ERRORS = (ORG_READ_ERRORS + ORG_BODY_ERRORS +
                              %i[not_found precondition_failed precondition_required conflict]).freeze
 
@@ -1854,6 +1931,12 @@ module OpenAPI
                            'usually enters a reorganisation after it happened -- and the placement keeps ' \
                            'both dates, recorded_at as well as effective_from.' \
                            "\n\n" \
+                           'A future date is refused at /effective_from. parent_id and path are a cache ' \
+                           'of the placement open now, so accepting one would rewrite an entire ' \
+                           'subtree\'s paths to describe a tree that does not exist yet, and nothing in ' \
+                           'this system runs on a schedule to correct it when the day arrives. Clinics ' \
+                           'follow the same rule.' \
+                           "\n\n" \
                            'If-Match is required, and there is no Idempotency-Key: If-Match already makes ' \
                            'a retry safe, because the version the first attempt consumed no longer ' \
                            'matches.',
@@ -1938,6 +2021,7 @@ module OpenAPI
             { '$ref' => '#/components/parameters/Limit' },
             { '$ref' => '#/components/parameters/Cursor' },
             { '$ref' => '#/components/parameters/StatusFilter' },
+            { '$ref' => '#/components/parameters/OrgUnitFilter' },
             { '$ref' => '#/components/parameters/IfNoneMatch' },
             { '$ref' => '#/components/parameters/IfMatchOptional' }
           ],
@@ -1986,6 +2070,121 @@ module OpenAPI
     }
   end
 
+  def clinic_move_path(base_url, api_version)
+    {
+      "/#{api_version}/clinics/{id}/move" => {
+        'summary' => 'Assigning a clinic to a market.',
+        'parameters' => [{ '$ref' => '#/components/parameters/ClinicId' }],
+        'post' => {
+          'operationId' => 'moveClinic',
+          'tags' => ['Clinics'],
+          'summary' => 'Place a clinic under a unit, or move it to another one.',
+          'description' => 'The only writer of a clinic\'s org_unit_id. That column is a cache of the ' \
+                           'open row in the placement record, and the cache is only defensible while ' \
+                           'exactly one thing writes it: this route opens the placement and updates the ' \
+                           'column in one transaction. PUT and PATCH therefore refuse org_unit_id ' \
+                           'rather than ignoring it, the same way they refuse `version`.' \
+                           "\n\n" \
+                           'The same route places a clinic for the first time and moves an already ' \
+                           'placed one, because they are the same act -- the first simply has no ' \
+                           'previous placement to close. A clinic created through POST /clinics starts ' \
+                           'unplaced; nothing guesses a market from its address.' \
+                           "\n\n" \
+                           'The unit must be one whose level can contain clinics. An area is refused ' \
+                           'even though it is an ancestor of markets that can, and the message names ' \
+                           'the level rather than the rule, because the rule lives in ' \
+                           "/#{api_version}/org-unit-types as data and a new level is a row there." \
+                           "\n\n" \
+                           'effective_from dates the move and defaults to today. The interval is ' \
+                           'half-open, so the previous placement closes on that date and the date ' \
+                           'itself belongs to the new one. A move dated on or before the current ' \
+                           'placement\'s start is refused at /effective_from: it would erase that ' \
+                           'period rather than end it, and erasing a period is a correction, which is a ' \
+                           'different act with a different audit trail. Placing a clinic in the unit it ' \
+                           'is already in changes nothing and records nothing.' \
+                           "\n\n" \
+                           'A date in the future is refused too, also at /effective_from. Backdating is ' \
+                           'the ordinary case and is fully supported -- a reorganisation is usually ' \
+                           'entered after it took effect -- but scheduling one ahead of time is not, ' \
+                           'because org_unit_id caches the placement that is open NOW and would start ' \
+                           'reporting the new market the moment the request was accepted. The clinic ' \
+                           'would then answer with a market it has not moved to yet while its own ' \
+                           'placement history correctly said otherwise. Record the move on the day it ' \
+                           'takes effect.' \
+                           "\n\n" \
+                           'A move bumps the clinic\'s version, because org_unit_id is part of the ' \
+                           'representation and the version is the entity tag. So a client that read the ' \
+                           'clinic before the move holds a stale tag and is refused 412 on its next ' \
+                           'write -- which is correct, since it is editing a clinic that has since ' \
+                           'changed hands.' \
+                           "\n\n" \
+                           'If-Match is required and there is no Idempotency-Key: If-Match already ' \
+                           'makes a retry safe, because the version the first attempt consumed no ' \
+                           'longer matches.',
+          'parameters' => [{ '$ref' => '#/components/parameters/IfMatchRequired' }],
+          'requestBody' => {
+            'required' => true,
+            'description' => 'The unit to place the clinic under, and the date it takes effect.',
+            'content' => { MEDIA_JSON => { 'schema' => { '$ref' => '#/components/schemas/ClinicMove' } } }
+          },
+          'responses' => {
+            '200' => json_response(
+              '200 -- the clinic after the move, carrying its new org_unit_id. ETag carries the bumped ' \
+              'entity tag.',
+              { '$ref' => '#/components/schemas/Clinic' },
+              headers: etag_header
+            )
+          }.merge(problem_responses(base_url, CLINIC_MOVE_ERRORS))
+        }
+      }
+    }
+  end
+
+  def clinic_placements_path(base_url, api_version)
+    {
+      "/#{api_version}/clinics/{id}/placements" => {
+        'summary' => 'Which market a clinic has been in, and when.',
+        'parameters' => [{ '$ref' => '#/components/parameters/ClinicId' }],
+        'get' => {
+          'operationId' => 'listClinicPlacements',
+          'tags' => ['Clinics'],
+          'summary' => 'Read a clinic\'s placement history.',
+          'description' => 'org_unit_id answers where a clinic sits now. This answers where it has sat.' \
+                           "\n\n" \
+                           'It exists instead of an as-of parameter on the collection, and that was a ' \
+                           'deliberate trade. "Which area was this clinic in last March" is a question ' \
+                           'about one clinic, and answering it here costs nothing. Answering it as ' \
+                           "GET /#{api_version}/clinics?as_of= would make every page, every cache " \
+                           'validator and every access rule temporal, to serve a question nobody asks ' \
+                           'of a whole collection.' \
+                           "\n\n" \
+                           'One row per assertion, oldest first, each with a half-open interval ' \
+                           '[effective_from, effective_to). The open one has effective_to null and ' \
+                           'there is at most one; its parent_id is the clinic\'s org_unit_id, and that ' \
+                           'agreement is what the integrity view checks.' \
+                           "\n\n" \
+                           'Note that this is the history of the clinic\'s own edge -- which market it ' \
+                           'was in. If that market itself moved between areas, that is a separate edge ' \
+                           "with its own history, at /#{api_version}/org-units/{id}/placements. A full " \
+                           'as-of ancestry is the composition of both, which is why no stored path ' \
+                           'answers it.' \
+                           "\n\n" \
+                           'Corrections are append-with-tombstone: superseded rows are hidden unless ' \
+                           'include_superseded=true. No ETag, for the same reason as the org-unit ' \
+                           'history -- a list that grows a row whenever a correction lands is not worth ' \
+                           'revalidating.',
+          'parameters' => [{ '$ref' => '#/components/parameters/IncludeSuperseded' }],
+          'responses' => {
+            '200' => json_response(
+              '200 -- the placement history, oldest first. Empty for a clinic that has never been placed.',
+              { '$ref' => '#/components/schemas/OrgPlacementCollection' }
+            )
+          }.merge(problem_responses(base_url, ORG_READ_ERRORS + %i[not_found]))
+        }
+      }
+    }
+  end
+
   def member_paths(base_url, api_version)
     id_param = { '$ref' => '#/components/parameters/ClinicId' }
     if_match = { '$ref' => '#/components/parameters/IfMatchRequired' }
@@ -2005,6 +2204,11 @@ module OpenAPI
     write_errors = ORG_READ_ERRORS +
                    %i[malformed_json unsupported_media_type content_too_large not_found
                       precondition_failed precondition_required validation_error]
+
+    # The delete carries 409 on top of those. It is the one clinic write that is
+    # a transaction -- it removes the placement history alongside the row -- so
+    # it is the one that can lose a write-write race rather than a version check.
+    delete_errors = (write_errors + %i[conflict]).freeze
 
     {
       "/#{api_version}/clinics/{id}" => {
@@ -2074,12 +2278,23 @@ module OpenAPI
           'description' => 'Requires If-Match, for the same reason the other writes do: deleting a row ' \
                            'someone else has just edited destroys work that was never seen. There is no ' \
                            'body on the response, and no Content-Type either -- a content type on an ' \
-                           'empty body misleads clients that branch on it.',
+                           'empty body misleads clients that branch on it.' \
+                           "\n\n" \
+                           'The clinic\'s placement history goes with it. Those rows are keyed by clinic ' \
+                           'id and nothing else can reach them once the clinic is gone, so leaving them ' \
+                           'would strand a row per placement where no integrity view could see it -- ' \
+                           'both of the others start from the subject table, and the subject is what was ' \
+                           'just removed. The two happen in one transaction, which is also why this is ' \
+                           'the only clinic write that can answer 409.' \
+                           "\n\n" \
+                           'This is a hard delete. Retiring a clinic that has history is what the status ' \
+                           'codes are for; an org unit retires rather than deletes for exactly that ' \
+                           'reason, because placements name it by id and an id resolving to nothing ' \
+                           'turns a historical answer into a gap.',
           'parameters' => [if_match],
           'responses' => {
-            '204' => { 'description' => '204 -- deleted. No body.' }
-          }.merge(problem_responses(base_url,
-                                    ORG_READ_ERRORS + %i[not_found precondition_failed precondition_required]))
+            '204' => { 'description' => '204 -- deleted, with its placement history. No body.' }
+          }.merge(problem_responses(base_url, delete_errors))
         }
       }
     }
@@ -2151,6 +2366,8 @@ module OpenAPI
                  .merge(reference_paths(base_url, api_version))
                  .merge(collection_paths(base_url, api_version))
                  .merge(member_paths(base_url, api_version))
+                 .merge(clinic_move_path(base_url, api_version))
+                 .merge(clinic_placements_path(base_url, api_version))
                  .merge(org_paths(base_url, api_version)),
       'components' => components(base_url, api_version)
     }

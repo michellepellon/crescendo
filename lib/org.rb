@@ -73,6 +73,15 @@ module Org
   # The proposed parent is not exactly one level above the subject's type.
   class WrongDepth < Error; end
 
+  # The destination named by the request cannot be used -- it does not exist, or
+  # it is retired. Distinct from a bare Error because it is the one family of
+  # failures that is about a member the client sent, and so the only one that
+  # can be reported against a JSON Pointer. A bare Error stays pointerless on
+  # purpose: it also covers 'unknown unit type' and 'a correction must say why',
+  # and a pointer naming the wrong member is worse than none, because a client
+  # will go looking for it.
+  class BadDestination < Error; end
+
   # A move was asked to take effect on or before the day the current placement
   # began. Its own class because the remedy is a different operation, not a
   # different argument -- see move! for why.
@@ -266,6 +275,7 @@ module Org
       # is a correction: it tombstones the wrong assertion and keeps both, which
       # is exactly the distinction org_placements exists to preserve. Refusing
       # here and naming the alternative keeps the two from blurring.
+      refuse_future_date!(effective_from)
       current = current_placement(id, con: con)
       if current && effective_from <= current[:effective_from]
         raise NotAMove,
@@ -348,6 +358,139 @@ module Org
   end
 
   # ---------------------------------------------------------------------------
+  # Clinics in the tree
+  # ---------------------------------------------------------------------------
+
+  # Places a clinic in a market, or moves it to another one.
+  #
+  # Writes org_placements and clinics.org_unit_id together, which is the only
+  # path that may write that column: it is a cache of the open placement, and a
+  # second writer would make the whole derived design unverifiable.
+  #
+  # The clinic's version is bumped deliberately. org_unit_id is part of its
+  # rendered representation and lib/conditional.rb makes the version BE the
+  # entity tag, so RFC 9110 requires the tag to change when the representation
+  # does. It also means anyone holding a stale ETag learns about the move on
+  # their next write rather than silently overwriting from an old view.
+  # Records a clinic's first placement as part of building it, rather than as a
+  # move.
+  #
+  # place_clinic! is the API's writer and behaves like a move: it bumps the
+  # clinic's version, because org_unit_id is part of the representation and some
+  # client may be holding an entity tag for it. A clinic that is being
+  # constructed has no readers and no entity tag, and bumping its version would
+  # assert it had been edited -- which for the seed generator overwrites the
+  # edit history it deliberately synthesises, and for the migration backfill
+  # would have rewritten updated_at on 119 rows nobody touched.
+  #
+  # So this writes no UPDATE at all: the caller sets org_unit_id on the row it
+  # is about to insert, and this records the placement that makes it true. One
+  # caller still writes both, which is the invariant -- and it refuses outright
+  # if the clinic is already placed, so it cannot be reached for as a quiet way
+  # to move one.
+  def record_initial_placement!(clinic_id, org_unit_id, effective_from:, recorded_by: nil,
+                                now: Time.now.utc)
+    Store.transaction do |con|
+      if current_placement(clinic_id, con: con)
+        raise NotAMove, "#{clinic_id} is already placed; moving it is place_clinic!"
+      end
+
+      insert_placement(con, subject_id: clinic_id, parent_id: org_unit_id,
+                            effective_from: effective_from, recorded_by: recorded_by,
+                            now: now, kind: 'clinic')
+    end
+  end
+
+  # Every placement assertion about a subject, including superseded ones.
+  #
+  # A hard delete of the subject leaves these behind, and neither integrity view
+  # can see that: both start FROM the subject table, so a row whose subject is
+  # gone is invisible to the query looking for it. v_placement_integrity is the
+  # check; this is what keeps it at zero.
+  def forget_placements!(subject_id, con: nil)
+    sql = 'DELETE FROM org_placements WHERE subject_id = ?'
+    con ? con.query(sql, subject_id) : Store.with { |c| c.query(sql, subject_id) }
+  end
+
+  # Level labels come from reference data, so the article cannot be written into
+  # the message alongside them -- which is how "Texas is a area" reached a
+  # client. Vowel-initial is the whole rule: it gets "an area" and "an
+  # organization" right, and the English it would get wrong ("an unit", "a
+  # hour") is not the shape of a level name anyone is likely to add.
+  def describe_level(type)
+    label = type[:label].downcase
+    "#{label.start_with?('a', 'e', 'i', 'o', 'u') ? 'an' : 'a'} #{label}"
+  end
+
+  # A move is recorded on or after the day it happens, never before it.
+  #
+  # parent_id, path and org_unit_id are a cache of the placement that is open
+  # now, and a future-dated move writes that cache the moment it is accepted --
+  # so a clinic scheduled to move next month would report its new market today,
+  # while the placement record correctly says it is still in the old one. The
+  # cache would be lying about the present, which is the one thing it exists to
+  # answer.
+  #
+  # Deferring the cache instead needs something to advance it when the date
+  # arrives, and there is nothing in this system that runs on a schedule.
+  # Refusing is the honest version of that: scheduling a reorganisation ahead of
+  # time is a real thing to want, and this says plainly that it is not supported
+  # yet rather than accepting the request and answering wrongly until the date
+  # comes round. Backdating -- the ordinary case, since a reorganisation is
+  # usually entered after it took effect -- is untouched.
+  def refuse_future_date!(effective_from, today: Date.today)
+    return if effective_from <= today
+
+    raise NotAMove,
+          "a move cannot be dated in the future; #{effective_from} has not happened yet. Record it on " \
+          'the day it takes effect.'
+  end
+
+  def place_clinic!(clinic_id, org_unit_id, effective_from: Date.today, recorded_by: nil,
+                    now: Time.now.utc)
+    Store.transaction do |con|
+      unit = find(org_unit_id, con: con)
+      raise BadDestination, "unknown org unit: #{org_unit_id}" if unit.nil?
+      raise BadDestination, "#{unit[:name]} is retired" unless unit[:retired_at].nil?
+
+      type = find_type(unit[:unit_type], con: con)
+      unless type && type[:can_contain_clinics]
+        raise WrongDepth,
+              "a clinic hangs off a level that can contain clinics; #{unit[:name]} is " \
+              "#{type ? describe_level(type) : 'of an unknown type'}"
+      end
+
+      refuse_future_date!(effective_from)
+      current = current_placement(clinic_id, con: con)
+
+      # `next`, never `return`. A `return` here would leave the block AND
+      # Store.transaction's COMMIT behind it, releasing the connection with an
+      # open transaction. Store.transaction now unwinds through `ensure` so that
+      # is no longer silent corruption, but it would still roll the placement
+      # back and report success.
+      next current if current && current[:parent_id] == org_unit_id
+
+      if current
+        if effective_from <= current[:effective_from]
+          raise NotAMove,
+                "this clinic has been in its current market since #{current[:effective_from]}, so a move " \
+                "effective #{effective_from} would erase that period rather than end it. Correct the " \
+                'placement instead if it was recorded wrongly.'
+        end
+        close_placement(con, clinic_id, effective_from)
+      end
+
+      insert_placement(con, subject_id: clinic_id, parent_id: org_unit_id,
+                            effective_from: effective_from, recorded_by: recorded_by,
+                            now: now, kind: 'clinic')
+
+      con.query('UPDATE clinics SET org_unit_id = ?, updated_at = ?, version = version + 1 WHERE id = ?',
+                org_unit_id, now, clinic_id)
+      current_placement(clinic_id, con: con)
+    end
+  end
+
+  # ---------------------------------------------------------------------------
   # The cache
   # ---------------------------------------------------------------------------
 
@@ -424,7 +567,7 @@ module Org
     raise Error, "a #{type[:code]} requires a parent" if parent_id.nil?
 
     parent = find(parent_id, con: con)
-    raise Error, "unknown parent: #{parent_id}" if parent.nil?
+    raise BadDestination, "unknown parent: #{parent_id}" if parent.nil?
 
     unless parent[:depth] == type[:depth] - 1
       raise WrongDepth,
@@ -450,6 +593,21 @@ module Org
   def close_placement(con, subject_id, effective_to)
     con.query("UPDATE org_placements SET effective_to = ? WHERE subject_id = ? AND #{CURRENT}",
               effective_to, subject_id)
+  end
+
+  # Every clinic under a unit, including under its descendants. The prefix scan
+  # this exists to serve, and the same one scoped authorization will reuse.
+  def clinic_ids_under(org_unit_id, con: nil)
+    unit = find(org_unit_id, con: con)
+    return [] if unit.nil?
+
+    sql = "SELECT c.id FROM clinics c JOIN org_units u ON c.org_unit_id = u.id " \
+          "WHERE u.path LIKE ? || '%'"
+    if con
+      con.query(sql, unit[:path]).to_a.flatten
+    else
+      Store.with { |connection| connection.query(sql, unit[:path]).to_a.flatten }
+    end
   end
 
   def path_ids(path) = path.to_s.split(SEPARATOR).reject(&:empty?)

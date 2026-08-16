@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import { addressLines, formatDate, formatPhone, formatTime, shortLocation } from './format'
 import { activeStatuses, clinicsPath, findStatus } from './clinics'
-import { makeClinic, STATUSES } from '../test/helpers'
+import { HOUSTON_ID, makeClinic, STATUSES } from '../test/helpers'
 import type { ClinicStatus } from './types'
 
 describe('formatPhone', () => {
@@ -65,6 +65,20 @@ describe('clinic query paths', () => {
   it('carries the status filter as the API expects it', () => {
     expect(clinicsPath({ status: 'temporarily_closed' })).toBe(
       '/v1/clinics?status=temporarily_closed',
+    )
+  })
+
+  it('carries the org unit filter under the name the API reads', () => {
+    expect(clinicsPath({ orgUnit: HOUSTON_ID })).toBe(`/v1/clinics?org_unit=${HOUSTON_ID}`)
+  })
+
+  /*
+   * Both filters at once is the ordinary case -- "the open clinics in this
+   * area" -- and the API composes them, so nothing here has to choose one.
+   */
+  it('composes the two filters rather than letting one replace the other', () => {
+    expect(clinicsPath({ status: 'open', orgUnit: HOUSTON_ID })).toBe(
+      `/v1/clinics?status=open&org_unit=${HOUSTON_ID}`,
     )
   })
 })

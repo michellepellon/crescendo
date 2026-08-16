@@ -170,6 +170,19 @@ export function possibleParents(units: OrgUnit[], types: OrgUnitType[]): OrgUnit
 }
 
 /**
+ * The units a clinic may hang off: still current, and at a level whose
+ * `can_contain_clinics` says so. An area is an ancestor of markets that qualify
+ * but does not qualify itself, and the server refuses one, so it is never
+ * offered. Nothing here names a level -- which levels hold clinics is a row in
+ * the reference data and an administrator may move it.
+ */
+export function possibleClinicParents(units: OrgUnit[], types: OrgUnitType[]): OrgUnit[] {
+  return units.filter(
+    (unit) => unit.retired_at === null && findType(types, unit.unit_type)?.can_contain_clinics === true,
+  )
+}
+
+/**
  * Where a unit could move to. Same level as its current parent, able to hold
  * units, still current, and not inside the unit's own subtree -- a unit cannot
  * become its own ancestor, so that option is never offered rather than being
